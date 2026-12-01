@@ -219,6 +219,7 @@ rebuilt automatically after an upgrade.
 | Covers are blank | Outbound access to `m.media-amazon.com`; see container logs |
 | `401` in the browser console | The ABS access token changed mid-request — the script retries; a hard reload fixes the rest |
 | Wrong books listed | Increase `CACHE_TTL_HOURS`? No — press **Refresh**, or set `CACHE_TTL_HOURS` lower; wrong *series* matches are a matching bug, please report |
+| Page scrolls back to the top on its own | Fixed in 1.1; make sure you run the current image. Append `?absx-debug=1` to a series URL and watch the console for `[absx] layout …` / `[absx] reclaim scroll …` lines to see what is happening |
 
 ## Development
 

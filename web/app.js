@@ -23,6 +23,17 @@
   var touched = [];       // owned card elements whose inline style we changed
   var originals = new Map(); // element -> { transform, position }
   var lastSignature = '';
+  var scrolling = false;
+  var scrollTimer = 0;
+
+  // Add ?absx-debug=1 to a series URL to see what the extension is doing.
+  var DEBUG = /(\?|&)absx-debug=1/.test(location.search);
+
+  function dbg() {
+    if (!DEBUG || !window.console) return;
+    var args = [].slice.call(arguments);
+    console.log.apply(console, ['[absx]'].concat(args));
+  }
 
   function api(path) {
     return new URL(path, BASE).toString();
@@ -275,7 +286,109 @@
     originals = new Map();
   }
 
+  // ---- scroll preservation ---------------------------------------------
+  //
+  // Re-laying out the grid can briefly shrink the scroll container (ABS's own
+  // rows collapse before our spacer is sized), which makes the browser clamp
+  // scrollTop and the page jump back to the top. Remember where the user was
+  // and put it back, including after the next frame.
+
+  function scrollTargets() {
+    var out = [];
+    var el = document.querySelector('#bookshelf');
+    while (el && el !== document.documentElement) {
+      if (el.scrollTop) out.push([el, el.scrollTop]);
+      el = el.parentElement;
+    }
+    if (window.scrollY) out.push([window, window.scrollY]);
+    return out;
+  }
+
+  function restoreScroll(saved) {
+    for (var i = 0; i < saved.length; i++) {
+      var el = saved[i][0];
+      var v = saved[i][1];
+      if (el === window) {
+        if (Math.abs(window.scrollY - v) > 1) {
+          dbg('restore window scroll', window.scrollY, '->', v);
+          window.scrollTo(window.scrollX || 0, v);
+        }
+      } else if (Math.abs(el.scrollTop - v) > 1) {
+        dbg('restore scroll', Math.round(el.scrollTop), '->', Math.round(v), el.id || el.className);
+        el.scrollTop = v;
+      }
+    }
+  }
+
+  function keepScroll(fn) {
+    var saved = scrollTargets();
+    var out = fn();
+    if (!saved.length) return out;
+    restoreScroll(saved);
+    requestAnimationFrame(function () { restoreScroll(saved); });
+    return out;
+  }
+
+  // The deepest ancestor of the grid that actually scrolls.
+  function scrollTargetEl() {
+    var el = document.querySelector('#bookshelf');
+    while (el && el !== document.documentElement) {
+      if (el.scrollHeight > el.clientHeight + 2) return el;
+      el = el.parentElement;
+    }
+    var doc = document.scrollingElement || document.documentElement;
+    return doc && doc.scrollHeight > doc.clientHeight + 2 ? doc : null;
+  }
+
+  var scrollMemory = { seriesId: null, top: 0 };
+  var lastUserScroll = 0;
+  var userActedAt = 0;
+  var reclaimBudget = 0;
+  var reclaimWindowStart = 0;
+
+  ['wheel', 'touchstart', 'touchmove', 'keydown', 'pointerdown'].forEach(function (ev) {
+    window.addEventListener(ev, function () { userActedAt = Date.now(); }, { passive: true, capture: true });
+  });
+
+  function rememberScroll() {
+    var el = scrollTargetEl();
+    if (!el || !currentSeries) return;
+    scrollMemory = { seriesId: currentSeries, top: el.scrollTop || 0 };
+    lastUserScroll = Date.now();
+  }
+
+  // ABS re-renders the grid — and zeroes the scroll offset — when our layout
+  // changes its row structure. If the jump was not caused by the reader, undo it.
+  function reclaimScroll() {
+    if (!scrollMemory.top || scrollMemory.seriesId !== currentSeries) return false;
+    if (Date.now() - userActedAt < 300) return false;
+    var now = Date.now();
+    if (now - reclaimWindowStart > 1500) {
+      reclaimWindowStart = now;
+      reclaimBudget = 5;
+    }
+    if (reclaimBudget <= 0) return false;
+    var el = scrollTargetEl();
+    if (!el || el.scrollTop >= scrollMemory.top - 60) return false;
+    reclaimBudget--;
+    dbg('reclaim scroll', Math.round(el.scrollTop), '->', Math.round(scrollMemory.top));
+    el.scrollTop = scrollMemory.top;
+    return true;
+  }
+
+  function restoreRemembered() {
+    if (!currentSeries || scrollMemory.seriesId !== currentSeries || scrollMemory.top <= 0) return;
+    var el = scrollTargetEl();
+    if (el && el.scrollTop < scrollMemory.top - 2) el.scrollTop = scrollMemory.top;
+  }
+
   function applyLayout(wrap, data) {
+    var shelf = document.querySelector('#bookshelf');
+    if (!shelf) return false;
+    return keepScroll(function () { return layout(wrap, data); });
+  }
+
+  function layout(wrap, data) {
     var shelf = document.querySelector('#bookshelf');
     if (!shelf) return false;
     activate(shelf);
@@ -367,13 +480,18 @@
       var row = Math.floor(i / cols);
       setPos(cardEl, x0 + col * (w + gap), y0 + row * pitch);
     }
+    dbg('layout', items.length, 'cards,', cols, 'cols, card', w + 'x' + h, ', spacer', spacerHeight);
+    reclaimScroll();
     return true;
   }
 
   function teardown(shelf) {
-    restoreOwned();
-    lastSignature = '';
-    if (shelf) shelf.classList.remove(LAYOUT_CLASS);
+    dbg('teardown', shelf ? 'shelf present' : 'no shelf');
+    keepScroll(function () {
+      restoreOwned();
+      lastSignature = '';
+      if (shelf) shelf.classList.remove(LAYOUT_CLASS);
+    });
   }
 
   // ---- loading ---------------------------------------------------------
@@ -471,12 +589,21 @@
 
     if (wrap) wrap.remove();
     teardown(shelf);
+    var sameSeries = currentSeries === r.seriesId;
+    dbg('rebuild grid', r.seriesId, 'sameSeries=', sameSeries);
     currentSeries = r.seriesId;
     installStyle();
     var fresh = buildShell();
     if (!place(fresh)) return;
     fresh.__absx.btn.addEventListener('click', function () { load(r.seriesId, fresh, true, 0); });
     load(r.seriesId, fresh, false, 0);
+    // If ABS re-created the grid, the offset was lost with the old element.
+    if (sameSeries) {
+      requestAnimationFrame(restoreRemembered);
+      setTimeout(restoreRemembered, 250);
+    } else {
+      scrollMemory = { seriesId: r.seriesId, top: 0 };
+    }
   }
 
   var scheduled = false;
@@ -487,6 +614,40 @@
       scheduled = false;
       sync();
     });
+  }
+
+  // While the page is scrolling, ABS rewrites its own row styles on every
+  // frame. Re-laying out in the middle of that fight makes the grid (and the
+  // scroll offset) jump, so wait until scrolling has settled.
+  function noteScroll() {
+    scrolling = true;
+    rememberScroll();
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(function () {
+      scrolling = false;
+      schedule();
+    }, 140);
+  }
+
+  var reclaiming = false;
+  function onScrollEvent() {
+    if (!reclaiming) {
+      reclaiming = true;
+      try {
+        reclaimScroll();
+      } finally {
+        reclaiming = false;
+      }
+    }
+    noteScroll();
+  }
+
+  function scheduleUnlessScrolling() {
+    if (scrolling) {
+      noteScroll();
+      return;
+    }
+    schedule();
   }
 
   ['pushState', 'replaceState'].forEach(function (name) {
@@ -503,8 +664,9 @@
     lastSignature = ''; // force a re-measure
     schedule();
   });
+  window.addEventListener('scroll', onScrollEvent, { passive: true, capture: true });
 
-  var mo = new MutationObserver(function () { schedule(); });
+  var mo = new MutationObserver(function () { scheduleUnlessScrolling(); });
   function observe() {
     if (document.body) mo.observe(document.body, { childList: true, subtree: true });
   }
@@ -513,13 +675,14 @@
 
   // ABS rewrites its cards' inline transforms when it re-lays out; watch only
   // the bookshelf so we can restore our interleaved positions quickly.
-  var shelfMo = new MutationObserver(function () { schedule(); });
+  var shelfMo = new MutationObserver(function () { scheduleUnlessScrolling(); });
   var observedShelf = null;
   function observeShelf() {
     var shelf = document.querySelector('#bookshelf');
     if (!shelf || shelf === observedShelf) return;
     observedShelf = shelf;
     shelfMo.observe(shelf, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+    shelf.addEventListener('scroll', onScrollEvent, { passive: true });
   }
 
   probeRegion();
