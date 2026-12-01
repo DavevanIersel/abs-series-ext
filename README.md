@@ -1,0 +1,222 @@
+# abs-series-ext
+
+A **Missing & Upcoming** block for Audiobookshelf series pages — it tells you which
+volumes of a series you own, which ones exist on Audible that you do not own, and
+which ones are still coming.
+
+```
+┌──────────┐    ┌───────────┐    ┌────────────────┐    ┌────────────────┐
+│ browser  │───▶│ abs-theme │───▶│ abs-series-ext │───▶│ audiobookshelf │
+└──────────┘    └───────────┘    └────────────────┘    └────────────────┘
+                                     injects a script
+                                     + proxies everything
+```
+
+It is a **sidecar**: it never patches, rebuilds, inspects the database of, or writes
+to Audiobookshelf. Update ABS as often as you like — this container keeps working.
+Removing it puts you back exactly where you started.
+
+## What you get
+
+On a series page the greyed-out cards are **interleaved with your own books in
+volume order** — #1, #2, **#3**, **#4**, #5, … — not appended in a separate section:
+
+- **Not in library** — released volumes you do not own appear as dimmed cards with a
+  dashed outline and a `Not in library` label
+- **Coming &lt;date&gt;** — announced/pre-order volumes appear (less dimmed) with the
+  release date both on the card label and under the title
+- Clicking a missing/upcoming card opens that book on **Audible** in a new tab (ABS has
+  no page for a book you don't own); the card shows an `Audible ↗` badge on hover.
+  Links use `?ipRedirectOverride=true` so Audible does not bounce visitors outside the
+  store's country to their local storefront's home page, and the storefront follows
+  `AUDIBLE_REGION` (`audible.com`, `.co.uk`, `.de`, …) — ASINs differ per marketplace,
+  so set this to the store you actually buy from
+- Cards keep the same size, corner radius and typography as your own cards and carry
+  the volume badge (`#3`) and author
+- Your real book cards stay real book cards: clicking, hover controls, context menus
+  and progress all keep working
+- English editions only; omnibus/box-sets and other-language editions are filtered out
+- A small `↻ Refresh from Audible` link under the grid re-checks the series
+- Results are cached per series (default 24 h) and the rest of the library is warmed in
+  the background after anyone opens one series
+
+Nothing is stored in ABS. The cards are informational (missing ones simply link out to
+Audible) and only visible in the **web UI** (the phone apps render their own native
+screens and are unaffected).
+
+## Requirements
+
+- Audiobookshelf **2.36+** (tested on 2.36.0; the UI hooks are version-tolerant)
+- Outbound HTTPS access to `api.audible.com` (or your regional host)
+- Only the web UI is affected — NanoHive/abs-theme is supported and recommended but not required
+
+## Run it (compose)
+
+Add the service and point your existing proxy at it:
+
+```yaml
+services:
+  abs-series-ext:
+    build: ./abs-series-ext          # or: image: abs-series-ext:local
+    container_name: abs-series-ext
+    restart: unless-stopped
+    environment:
+      ABS_UPSTREAM: "http://audiobookshelf:80"
+      AUDIBLE_REGION: "com"          # com, de, co.uk, ca, au, in, es, fr, it
+      CACHE_TTL_HOURS: "24"
+      INJECT: "true"                 # false = proxy only, no UI change
+      TZ: "Europe/Amsterdam"
+    volumes:
+      - ./series-ext:/data           # cache + downloaded covers
+    networks: [internal]
+    expose: ["80"]
+    depends_on: [audiobookshelf]
+
+  abs-theme:
+    # ...
+    environment:
+      ABS_UPSTREAM: "http://abs-series-ext:80"   # was http://audiobookshelf:80
+```
+
+Build and start:
+
+```bash
+docker compose build abs-series-ext
+docker compose up -d
+```
+
+## Deploying on a Synology NAS (Container Manager)
+
+The NAS stack keeps `audiobookshelf` exactly as it is — only `abs-theme`'s upstream
+changes, so ABS keeps updating normally.
+
+1. Copy the `abs-series-ext` folder (11 small files: `*.go`, `go.mod`, `Dockerfile`,
+   `web/app.js`) into the compose project folder, next to `audiobookshelf/`, `books/`
+   and `nanohive/` (e.g. `/volume1/docker/audiobookshelf/abs-series-ext`).
+2. Add the `abs-series-ext` service from the snippet above to the stack's
+   `docker-compose.yml` and change `abs-theme`'s `ABS_UPSTREAM` to
+   `http://abs-series-ext:80`. Add `abs-series-ext` to `abs-theme`'s `depends_on`.
+3. Start the extension **before** switching traffic, so ABS stays reachable throughout:
+
+   ```bash
+   sudo docker compose up -d --build abs-series-ext
+   sudo docker ps --filter name=abs-series-ext      # wait for (healthy)
+   ```
+
+4. Cut over, then verify:
+
+   ```bash
+   sudo docker compose up -d abs-theme
+   sudo docker exec abs-series-ext wget -qO- http://127.0.0.1:80/series-ext/api/health
+   ```
+
+5. Open any series page through your usual URL and press **↻ Refresh from Audible**.
+
+If the NAS cannot build images, build on a machine with Docker and ship the image
+instead (`docker save abs-series-ext:local | gzip > abs-series-ext.tar.gz`, then
+`gunzip -c abs-series-ext.tar.gz | sudo docker load` on the NAS); the architecture must
+match (`amd64` for x86 Synology models, `arm64` for the ARM ones).
+
+Undo the cutover at any time by pointing `abs-theme` back at `http://audiobookshelf:80`
+and running `sudo docker compose up -d abs-theme` — that is a ~2 second container
+recreate and leaves the extension running but unused.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ABS_UPSTREAM` | `http://audiobookshelf:80` | Where ABS actually listens |
+| `AUDIBLE_REGION` | `com` | Marketplace: `com`, `de`, `co.uk`, `ca`, `au`, `in`, `es`, `fr`, `it`. Must match the store you buy from — each marketplace has its own ASINs, so changing it needs `docker compose exec abs-series-ext rm -rf /data/series` (or wait for the TTL) to re-resolve |
+| `AUDIBLE_API_HOST` | *(unset)* | Override the host entirely |
+| `CACHE_TTL_HOURS` | `24` | How long a series result is considered fresh |
+| `INJECT` | `true` | `false` disables the UI injection (proxy keeps working) |
+| `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
+| `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
+| `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
+| `ABS_API_TOKEN` | *(unset)* | Optional ABS API key → enables the nightly full refresh |
+| `REFRESH_HOUR` | `3` | Hour (0–23, container TZ) for the nightly refresh |
+| `DATA_DIR` | `/data` | Cache location |
+| `LISTEN_ADDR` | `:80` | Listen address |
+| `LOG_REQUESTS` | `false` | Verbose logging |
+
+### Optional nightly refresh
+
+Opening a series page already refreshes that series and warms the rest of the library
+in the background, so a normal day needs no configuration. If you also want a fixed
+nightly pass that runs without anyone browsing:
+
+1. ABS → **Settings → API Keys** → create a key (admin)
+2. Put it in the compose file as `ABS_API_TOKEN`
+
+The key stays inside this container; it is only used for read-only API calls.
+
+## Turning it off / reverting
+
+| Goal | Do this |
+|---|---|
+| Hide the block, keep the proxy | `INJECT: "false"` (or `docker compose stop abs-series-ext` after pointing `abs-theme` back) |
+| Remove completely | Delete the `abs-series-ext` service and set `abs-theme` `ABS_UPSTREAM` back to `http://audiobookshelf:80` |
+| Remove cached data | Delete the `./series-ext` folder |
+
+None of these touch ABS, your library, or its database.
+
+## How matching works
+
+1. The series name and author come from the ABS API using **your own session token**
+   (the extension validates the browser's ABS token against `/api/me`; it never
+   stores credentials and has no login of its own).
+2. Audible is queried by `title` + `author` (falling back to `title`, then `keywords`).
+3. Results are grouped by Audible's series title and matched against the ABS name
+   after normalisation (`The Divine Dungeon` ≈ `Divine Dungeon`, `Frostworld Series` ≈
+   `Frostworld`). An ambiguous or author-less result is treated as "no match" and the
+   block stays hidden — it never guesses.
+4. Your owned sequence numbers come from ABS (`series.sequence`); the injected UI
+   matches rendered cards to that list by title, so hovering/selection effects cannot
+   disturb the ordering.
+5. Filters: English only, no omnibus/box-sets/`1-3` ranges, no foreign-language editions.
+   Multiple editions of the same volume collapse to one card, preferring the edition
+   whose narrator matches the volumes you already own.
+
+### How the ordering works
+
+Audiobookshelf positions each book card absolutely inside per-row containers. To
+interleave, the extension temporarily takes over positioning of that one grid
+(`#bookshelf`): it merges your cards with the missing/upcoming ones by volume number
+and places them on a uniform grid. Your cards are moved, not cloned, so their click
+handlers and hover controls are untouched. ABS rewrites its own positions when it
+re-lays out (resize, re-render); the extension re-applies within a frame. Leaving the
+series page restores the original positions.
+
+Audible's catalogue API is unofficial but has been stable for years. Requests are
+spaced out (~0.7 s) and cached for 24 h.
+
+## Updating Audiobookshelf
+
+- **Nothing to rebuild or patch.** Pull the new ABS image and restart;
+  `abs-series-ext` keeps proxying and injecting.
+- If a future ABS release changes the series-page DOM, the block may stop appearing.
+  The script uses structural detection (book cards + sequence badges) with fallbacks,
+  so minor changes are tolerated; a major redesign would need an update to `web/app.js`.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No block on any series | `curl http://<host>/series-ext/api/health` through the proxy; check `INJECT`, and that the extension is between the browser and ABS |
+| Block on some series only | Those series are unmatched or already complete (nothing to show) |
+| Covers are blank | Outbound access to `m.media-amazon.com`; see container logs |
+| `401` in the browser console | The ABS access token changed mid-request — the script retries; a hard reload fixes the rest |
+| Wrong books listed | Increase `CACHE_TTL_HOURS`? No — press **Refresh**, or set `CACHE_TTL_HOURS` lower; wrong *series* matches are a matching bug, please report |
+
+## Development
+
+```bash
+docker compose build abs-series-ext
+docker compose up -d abs-series-ext
+curl http://localhost:13378/series-ext/api/health
+```
+
+Layout: `main.go` (wiring), `proxy.go` (transparent proxy + HTML injection),
+`handlers.go` (API, auth, covers, prefetch/nightly), `absclient.go` (ABS API),
+`audible.go` (catalogue), `match.go` (normalisation + matching), `store.go` (cache),
+`web/app.js` (injected UI).

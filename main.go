@@ -1,0 +1,200 @@
+// abs-series-ext is a drop-in sidecar for Audiobookshelf: it reverse-proxies the
+// ABS web UI and injects a "Missing & Upcoming" block on series pages, fed by the
+// Audible catalogue. It never touches the ABS image, its database or its files.
+package main
+
+import (
+	"embed"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web/app.js
+var webFS embed.FS
+
+type Config struct {
+	Addr             string
+	Upstream         *url.URL
+	DataDir          string
+	AudibleHost      string
+	CacheTTL         time.Duration
+	Inject           bool
+	Prefetch         bool
+	PrefetchHours    int
+	NightlyToken     string
+	RefreshHour      int
+	MaxPrefetch      int
+	RequestTimeout   time.Duration
+	LogRequests      bool
+	ExcludedPatterns []string
+}
+
+func env(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return def
+}
+
+func envBool(k string, def bool) bool {
+	v, ok := os.LookupEnv(k)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(strings.TrimSpace(v))
+	if err != nil {
+		return def
+	}
+	return b
+}
+
+func envInt(k string, def int) int {
+	v, ok := os.LookupEnv(k)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func loadConfig() Config {
+	upstream := env("ABS_UPSTREAM", "http://audiobookshelf:80")
+	u, err := url.Parse(upstream)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		log.Fatalf("invalid ABS_UPSTREAM %q", upstream)
+	}
+
+	host := env("AUDIBLE_API_HOST", "")
+	if host == "" {
+		switch strings.ToLower(env("AUDIBLE_REGION", "com")) {
+		case "de":
+			host = "api.audible.de"
+		case "uk", "co.uk":
+			host = "api.audible.co.uk"
+		case "ca":
+			host = "api.audible.ca"
+		case "au":
+			host = "api.audible.com.au"
+		case "in":
+			host = "api.audible.in"
+		case "es":
+			host = "api.audible.es"
+		case "fr":
+			host = "api.audible.fr"
+		case "it":
+			host = "api.audible.it"
+		default:
+			host = "api.audible.com"
+		}
+	}
+
+	return Config{
+		Addr:           env("LISTEN_ADDR", ":80"),
+		Upstream:       u,
+		DataDir:        env("DATA_DIR", "/data"),
+		AudibleHost:    host,
+		CacheTTL:       time.Duration(envInt("CACHE_TTL_HOURS", 24)) * time.Hour,
+		Inject:         envBool("INJECT", true),
+		Prefetch:       envBool("PREFETCH", true),
+		PrefetchHours:  envInt("PREFETCH_MIN_INTERVAL_HOURS", 6),
+		NightlyToken:   env("ABS_API_TOKEN", ""),
+		RefreshHour:    envInt("REFRESH_HOUR", 3),
+		MaxPrefetch:    envInt("MAX_PREFETCH_PER_RUN", 60),
+		RequestTimeout: time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
+		LogRequests:    envBool("LOG_REQUESTS", false),
+	}
+}
+
+// Server owns the proxy, the cache and the Audible client.
+type Server struct {
+	cfg     Config
+	client  *http.Client
+	audible *Audible
+	store   *Store
+	tokens  *tokenCache
+	proxy   http.Handler
+	appJS   []byte
+
+	seriesMu     sync.Map // seriesID -> *sync.Mutex
+	prefetchMu   sync.Mutex
+	lastPrefetch map[string]time.Time
+	lastNightly  string
+}
+
+func (s *Server) lockSeries(id string) func() {
+	v, _ := s.seriesMu.LoadOrStore(id, &sync.Mutex{})
+	m := v.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
+func main() {
+	cfg := loadConfig()
+	appJS, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		log.Fatalf("embedded app.js missing: %v", err)
+	}
+
+	store, err := NewStore(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("cannot use data dir %q: %v", cfg.DataDir, err)
+	}
+
+	s := &Server{
+		cfg:          cfg,
+		client:       &http.Client{Timeout: cfg.RequestTimeout},
+		audible:      NewAudible(cfg.AudibleHost, cfg.RequestTimeout),
+		store:        store,
+		tokens:       newTokenCache(),
+		appJS:        appJS,
+		lastPrefetch: map[string]time.Time{},
+	}
+	s.proxy = s.newProxy()
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           s,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	if cfg.NightlyToken != "" {
+		go s.nightlyLoop()
+	}
+
+	log.Printf("abs-series-ext listening on %s -> %s (audible=%s, inject=%v, ttl=%s)",
+		cfg.Addr, cfg.Upstream, cfg.AudibleHost, cfg.Inject, cfg.CacheTTL)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("server error: %v", err)
+	}
+}
+
+// ServeHTTP routes our own namespace to the extension handlers and everything
+// else to Audiobookshelf unchanged.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if tail, ok := s.extTail(r.URL.Path); ok {
+		s.handleExt(w, r, tail)
+		return
+	}
+	s.proxy.ServeHTTP(w, r)
+}
+
+// extTail matches "/series-ext/<tail>" anywhere in the path so it works with or
+// without a ROUTER_BASE_PATH prefix (e.g. /audiobookshelf/series-ext/app.js).
+func (s *Server) extTail(p string) (string, bool) {
+	const marker = "/series-ext/"
+	i := strings.Index(p, marker)
+	if i < 0 {
+		return "", false
+	}
+	return p[i+len(marker):], true
+}
