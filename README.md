@@ -57,7 +57,7 @@ Add the service and point your existing proxy at it:
 ```yaml
 services:
   abs-series-ext:
-    build: ./abs-series-ext          # or: image: abs-series-ext:local
+    image: ghcr.io/davevaniersel/abs-series-ext:latest   # or: build: ./abs-series-ext
     container_name: abs-series-ext
     restart: unless-stopped
     environment:
@@ -87,35 +87,34 @@ docker compose up -d
 
 ## Deploying on a Synology NAS (Container Manager)
 
+The image is published to GitHub Container Registry on every push to `main`
+(`linux/amd64` + `linux/arm64`), so the NAS needs nothing but the image name.
+
 The NAS stack keeps `audiobookshelf` exactly as it is — only `abs-theme`'s upstream
 changes, so ABS keeps updating normally.
 
-1. Copy the `abs-series-ext` folder (11 small files: `*.go`, `go.mod`, `Dockerfile`,
-   `web/app.js`) into the compose project folder, next to `audiobookshelf/`, `books/`
-   and `nanohive/` (e.g. `/volume1/docker/audiobookshelf/abs-series-ext`).
-2. Add the `abs-series-ext` service from the snippet above to the stack's
+1. Add the `abs-series-ext` service from the snippet above to the stack's
    `docker-compose.yml` and change `abs-theme`'s `ABS_UPSTREAM` to
    `http://abs-series-ext:80`. Add `abs-series-ext` to `abs-theme`'s `depends_on`.
-3. Start the extension **before** switching traffic, so ABS stays reachable throughout:
+2. Start the extension **before** switching traffic, so ABS stays reachable throughout:
 
    ```bash
-   sudo docker compose up -d --build abs-series-ext
+   sudo docker compose pull abs-series-ext
+   sudo docker compose up -d abs-series-ext
    sudo docker ps --filter name=abs-series-ext      # wait for (healthy)
    ```
 
-4. Cut over, then verify:
+3. Cut over, then verify:
 
    ```bash
    sudo docker compose up -d abs-theme
    sudo docker exec abs-series-ext wget -qO- http://127.0.0.1:80/series-ext/api/health
    ```
 
-5. Open any series page through your usual URL and press **↻ Refresh from Audible**.
+4. Open any series page through your usual URL and press **↻ Refresh from Audible**.
 
-If the NAS cannot build images, build on a machine with Docker and ship the image
-instead (`docker save abs-series-ext:local | gzip > abs-series-ext.tar.gz`, then
-`gunzip -c abs-series-ext.tar.gz | sudo docker load` on the NAS); the architecture must
-match (`amd64` for x86 Synology models, `arm64` for the ARM ones).
+Building from source on the NAS also works (`build: ./abs-series-ext` with the source
+copied into the project folder) — useful only when testing unreleased changes.
 
 Undo the cutover at any time by pointing `abs-theme` back at `http://audiobookshelf:80`
 and running `sudo docker compose up -d abs-theme` — that is a ~2 second container
@@ -197,6 +196,19 @@ spaced out (~0.7 s) and cached for 24 h.
 - If a future ABS release changes the series-page DOM, the block may stop appearing.
   The script uses structural detection (book cards + sequence badges) with fallbacks,
   so minor changes are tolerated; a major redesign would need an update to `web/app.js`.
+
+## Updating abs-series-ext itself
+
+`ghcr.io/davevaniersel/abs-series-ext` is rebuilt from `main` by GitHub Actions
+(multi-arch). On the NAS:
+
+```bash
+sudo docker compose pull abs-series-ext
+sudo docker compose up -d abs-series-ext
+```
+
+The cache format is versioned (`v` in each cached JSON), so stale files are ignored and
+rebuilt automatically after an upgrade.
 
 ## Troubleshooting
 
