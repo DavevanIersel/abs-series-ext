@@ -104,7 +104,7 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 			"ok":        true,
 			"inject":    s.cfg.Inject,
 			"region":    s.cfg.AudibleHost,
-			"version":   "2.0",
+			"version":   "2.1",
 			"series":    series,
 			"volumes":   volumes,
 			"worker":    s.worker.snapshot(),
