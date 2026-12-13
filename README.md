@@ -196,6 +196,11 @@ recreate and leaves the extension running but unused.
 
 ### Background syncing
 
+A tested preset for a library of ~80 series: `CACHE_TTL_HOURS=24` (each series re-checked
+once a day), `REFRESH_INTERVAL_HOURS=6` (four short cycles instead of one long one),
+`MAX_REFRESH_PER_RUN=40`. Keep `CACHE_TTL_HOURS` above `0` in normal operation — `0` means
+"always stale", so every cycle and every page view re-queries Audible.
+
 With `ABS_API_TOKEN` set (ABS -> **Settings -> API Keys**), a worker keeps the database
 current without anyone opening a page: it discovers every series in every book library
 and re-checks whatever is older than `CACHE_TTL_HOURS`, `MAX_REFRESH_PER_RUN` series per
