@@ -56,8 +56,16 @@ func (s *Server) startWorker() {
 
 		ticker := time.NewTicker(s.cfg.RefreshInterval)
 		defer ticker.Stop()
-		for range ticker.C {
-			s.workerCycle()
+		flush := time.NewTicker(15 * time.Minute)
+		defer flush.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				s.workerCycle()
+			case <-flush.C:
+				// Delivers anything held back by quiet hours.
+				s.flushNotifications()
+			}
 		}
 	}()
 }
@@ -71,6 +79,7 @@ func (s *Server) workerCycle() {
 	s.discoverSeries()
 
 	n := s.refreshDue()
+	s.flushNotifications()
 	series, volumes := s.store.DB().Stats()
 	s.worker.set(func() {
 		s.worker.lastCount = n

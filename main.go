@@ -31,6 +31,14 @@ type Config struct {
 	Worker           bool
 	RefreshInterval  time.Duration
 	MaxRefreshPerRun int
+	Notify           bool
+	NtfyURL          string
+	NtfyTopic        string
+	NtfyToken        string
+	NotifyUser       string
+	NotifyMinProg    float64
+	NotifyMaxPerDay  int
+	QuietHours       string
 	RefreshHour      int
 	MaxPrefetch      int
 	RequestTimeout   time.Duration
@@ -67,6 +75,18 @@ func envInt(k string, def int) int {
 		return def
 	}
 	return n
+}
+
+func envFloat(k string, def float64) float64 {
+	v, ok := os.LookupEnv(k)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 func loadConfig() Config {
@@ -113,6 +133,14 @@ func loadConfig() Config {
 		Worker:           envBool("WORKER", true),
 		RefreshInterval:  time.Duration(envInt("REFRESH_INTERVAL_HOURS", 12)) * time.Hour,
 		MaxRefreshPerRun: envInt("MAX_REFRESH_PER_RUN", 40),
+		Notify:           envBool("NOTIFY", true),
+		NtfyURL:          env("NTFY_URL", ""),
+		NtfyTopic:        env("NTFY_TOPIC", ""),
+		NtfyToken:        env("NTFY_TOKEN", ""),
+		NotifyUser:       env("NOTIFY_USER", ""),
+		NotifyMinProg:    envFloat("NOTIFY_MIN_PROGRESS", 0.10),
+		NotifyMaxPerDay:  envInt("NOTIFY_MAX_PER_DAY", 5),
+		QuietHours:       env("NOTIFY_QUIET_HOURS", "23:00-07:00"),
 		RefreshHour:      envInt("REFRESH_HOUR", 3),
 		MaxPrefetch:      envInt("MAX_PREFETCH_PER_RUN", 60),
 		RequestTimeout:   time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
@@ -130,12 +158,20 @@ type Server struct {
 	proxy   http.Handler
 	appJS   []byte
 
-	seriesMu     sync.Map // seriesID -> *sync.Mutex
-	prefetchMu   sync.Mutex
-	lastPrefetch map[string]time.Time
-	ownedMu      sync.Mutex
-	ownedCache   map[string]ownedSet
-	worker       workerState
+	seriesMu      sync.Map // seriesID -> *sync.Mutex
+	prefetchMu    sync.Mutex
+	lastPrefetch  map[string]time.Time
+	ownedMu       sync.Mutex
+	ownedCache    map[string]ownedSet
+	progressMu    sync.Mutex
+	progressCache progressCacheEntry
+	worker        workerState
+}
+
+type progressCacheEntry struct {
+	at  time.Time
+	key string
+	m   map[string]float64
 }
 
 func (s *Server) lockSeries(id string) func() {
@@ -156,6 +192,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("cannot use data dir %q: %v", cfg.DataDir, err)
 	}
+	setAudibleStorefront(cfg.AudibleHost)
+	debugEnabled = os.Getenv("NOTIFY_DEBUG") == "1"
 
 	s := &Server{
 		cfg:          cfg,

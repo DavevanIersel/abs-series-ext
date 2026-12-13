@@ -333,6 +333,26 @@ func syntheticItem(libraryID, seriesID string, p *Payload, b *Book) map[string]a
 
 const gapIDPrefix = "absx-"
 
+// audibleWWWHost is the storefront matching cfg.AudibleHost, used for links.
+var audibleWWWHost = "www.audible.com"
+
+func setAudibleStorefront(apiHost string) {
+	if apiHost == "" {
+		return
+	}
+	audibleWWWHost = strings.Replace(apiHost, "api.", "www.", 1)
+}
+
+func dbgNotify(format string, args ...any) {
+	if debugEnabled {
+		logf("[notify] "+format, args...)
+	}
+}
+
+func notifyLog(format string, args ...any) { logf("[notify] "+format, args...) }
+
+var debugEnabled = false
+
 func todayISO() string {
 	return time.Now().UTC().Format("2006-01-02")
 }

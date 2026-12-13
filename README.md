@@ -135,6 +135,14 @@ recreate and leaves the extension running but unused.
 | `AUDIBLE_API_HOST` | *(unset)* | Override the host entirely |
 | `CACHE_TTL_HOURS` | `24` | How long a series result is considered fresh |
 | `INJECT` | `true` | `false` disables the UI injection (proxy keeps working) |
+| `NOTIFY` | `true` | Send push notifications when `NTFY_URL` + `NTFY_TOPIC` are set |
+| `NTFY_URL` | *(unset)* | e.g. `http://ntfy:80` (self-hosted) or `https://ntfy.sh` |
+| `NTFY_TOPIC` | *(unset)* | Topic to publish to; subscribe to it in the phone app |
+| `NTFY_TOKEN` | *(unset)* | Bearer token when the topic is protected |
+| `NOTIFY_USER` | *(token owner)* | ABS username/id whose listening progress decides "invested" |
+| `NOTIFY_MIN_PROGRESS` | `0.10` | Progress (0–1) needed in at least one volume of a series |
+| `NOTIFY_MAX_PER_DAY` | `5` | Daily push cap |
+| `NOTIFY_QUIET_HOURS` | `23:00-07:00` | No pushes in this window; they queue and go out after it |
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
@@ -153,6 +161,30 @@ used for read-only API calls.
 Without a token nothing breaks: the extension still refreshes the series you actually
 open (the pre-worker behaviour) and serves everything already stored.
 
+### Notifications
+
+Set `NTFY_URL` + `NTFY_TOPIC` and the worker pushes to **ntfy** (install the phone app and
+subscribe to the topic). A push is sent only when both hold:
+
+1. **You are invested in the series** — at least one volume has `NOTIFY_MIN_PROGRESS`
+   (default 10%) listening progress for `NOTIFY_USER` (default: the user the API token
+   belongs to).
+2. **Something changed** since the previous check:
+
+| Kind | Meaning |
+|---|---|
+| `new_release` | a released volume that was not in the previous snapshot |
+| `new_upcoming` | a pre-order / announced volume newly discovered |
+| `date_change` | an upcoming volume's release date moved |
+| `release_day` | a volume reached its release date |
+
+Deliveries are batched: several new volumes in one series are a single push listing them.
+Each volume/kind pair notifies **once** (a ledger lives in SQLite), `NOTIFY_MAX_PER_DAY`
+caps the day, and anything generated during `NOTIFY_QUIET_HOURS` waits and goes out on the
+next flush (the worker retries every 15 minutes). The first scan of a series never
+notifies — it only records a baseline. Tapping a push opens the Audible product page.
+
+The queue is durable: if ntfy is down or restarting, messages stay pending and are retried.
 ### Data
 
 Everything the extension knows lives in SQLite at `/data/absx.db`:

@@ -174,6 +174,10 @@ func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request, seriesID s
 	}
 
 	writeJSON(w, http.StatusOK, fresh)
+	if force {
+		// A manual refresh is a good moment to deliver anything queued.
+		go s.flushNotifications()
+	}
 	s.maybePrefetch(token, fresh.LibraryID)
 }
 
@@ -194,6 +198,8 @@ func (s *Server) refreshSeries(token, seriesID string) (*Payload, error) {
 		return nil, err
 	}
 	owned := ownedFromItems(items, seriesID)
+	hadHistory := s.store.DB().HadCheck(seriesID)
+	prev := s.store.DB().VolumeStates(seriesID)
 
 	products, lookupErr := s.audible.Lookup(meta.Name, owned.author)
 	if lookupErr != nil && len(products) == 0 {
@@ -202,6 +208,8 @@ func (s *Server) refreshSeries(token, seriesID string) (*Payload, error) {
 
 	p := buildPayload(seriesID, meta.Name, meta.LibraryID, owned, products, time.Now())
 	s.store.Put(p)
+	s.updateInvestment(token, seriesID, items)
+	s.enqueueDiffs(p, prev, hadHistory)
 	return p, nil
 }
 

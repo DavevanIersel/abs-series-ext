@@ -53,6 +53,23 @@ CREATE TABLE IF NOT EXISTS volumes (
 CREATE INDEX IF NOT EXISTS idx_series_checked ON series (checked_at);
 CREATE INDEX IF NOT EXISTS idx_volumes_series ON volumes (series_id);
 CREATE INDEX IF NOT EXISTS idx_volumes_seen ON volumes (first_seen);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  series_id   TEXT NOT NULL,
+  asin        TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  series_name TEXT NOT NULL DEFAULT '',
+  title       TEXT NOT NULL DEFAULT '',
+  seq_label   TEXT NOT NULL DEFAULT '',
+  release_date TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL DEFAULT 0,
+  sent_at     INTEGER NOT NULL DEFAULT 0,
+  error       TEXT NOT NULL DEFAULT '',
+  UNIQUE (asin, kind)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_sent ON notifications (sent_at);
 `
 
 // OpenDB opens (and migrates) the SQLite database in the data directory.
@@ -61,8 +78,10 @@ func OpenDB(dataDir string) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, "absx.db")
-	dsn := "file:" + path +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	// WAL would be faster, but its shared-memory file does not work reliably on
+	// bind mounts (Docker Desktop/virtiofs, some NAS mounts), which silently loses
+	// writes. This database is tiny, so use the plain rollback journal instead.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(DELETE)&_pragma=synchronous(FULL)"
 
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -76,6 +95,13 @@ func OpenDB(dataDir string) (*DB, error) {
 	d := &DB{sql: conn, path: path}
 	if _, err := conn.Exec(schemaSQL); err != nil {
 		return nil, err
+	}
+	// Columns added after the first release; SQLite has no "ADD COLUMN IF NOT EXISTS".
+	for _, stmt := range []string{
+		`ALTER TABLE series ADD COLUMN invested INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE series ADD COLUMN max_progress REAL NOT NULL DEFAULT 0`,
+	} {
+		_, _ = conn.Exec(stmt)
 	}
 	return d, nil
 }
@@ -308,4 +334,119 @@ func (d *DB) TouchSeries(seriesID string) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	_, _ = d.sql.Exec(`UPDATE series SET checked_at = ? WHERE id = ?`, nowUnix(), seriesID)
+}
+
+// HadCheck reports whether this series has been checked before, i.e. whether the
+// volume rows we have are a real baseline rather than a first scan.
+func (d *DB) HadCheck(seriesID string) bool {
+	var checked int64
+	_ = d.sql.QueryRow(`SELECT checked_at FROM series WHERE id = ?`, seriesID).Scan(&checked)
+	return checked > 0
+}
+
+// SetInvestment records how far the watched user is into this series.
+func (d *DB) SetInvestment(seriesID string, invested bool, progress float64) {
+	flag := 0
+	if invested {
+		flag = 1
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, _ = d.sql.Exec(`UPDATE series SET invested = ?, max_progress = ? WHERE id = ?`, flag, progress, seriesID)
+}
+
+// IsInvested reports whether the watched user started a book in this series.
+func (d *DB) IsInvested(seriesID string) bool {
+	var n int
+	_ = d.sql.QueryRow(`SELECT invested FROM series WHERE id = ?`, seriesID).Scan(&n)
+	return n == 1
+}
+
+// volumeState is the slice of a volume row the notification diff needs.
+type volumeState struct {
+	Kind        string
+	ReleaseDate string
+	Title       string
+	SeqLabel    string
+}
+
+// VolumeStates returns the volumes stored for a series (before a refresh).
+func (d *DB) VolumeStates(seriesID string) map[string]volumeState {
+	out := map[string]volumeState{}
+	rows, err := d.sql.Query(`SELECT asin, kind, release_date, title, seq_label FROM volumes WHERE series_id = ?`, seriesID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var asin string
+		var v volumeState
+		if err := rows.Scan(&asin, &v.Kind, &v.ReleaseDate, &v.Title, &v.SeqLabel); err != nil {
+			continue
+		}
+		out[asin] = v
+	}
+	return out
+}
+
+// EnqueueNotification records one pending notification; duplicates are ignored.
+func (d *DB) EnqueueNotification(seriesID, asin, kind, seriesName, title, seqLabel, releaseDate string) bool {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	res, err := d.sql.Exec(`
+		INSERT INTO notifications (series_id, asin, kind, series_name, title, seq_label, release_date, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(asin, kind) DO NOTHING`,
+		seriesID, asin, kind, seriesName, title, seqLabel, releaseDate, nowUnix())
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+// Notification is one queued push.
+type Notification struct {
+	ID          int64
+	SeriesID    string
+	ASIN        string
+	Kind        string
+	SeriesName  string
+	Title       string
+	SeqLabel    string
+	ReleaseDate string
+}
+
+// PendingNotifications returns unsent notifications, oldest first.
+func (d *DB) PendingNotifications(limit int) []Notification {
+	rows, err := d.sql.Query(`
+		SELECT id, series_id, asin, kind, series_name, title, seq_label, release_date
+		FROM notifications WHERE sent_at = 0 ORDER BY id ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		var n Notification
+		if err := rows.Scan(&n.ID, &n.SeriesID, &n.ASIN, &n.Kind, &n.SeriesName, &n.Title, &n.SeqLabel, &n.ReleaseDate); err != nil {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// MarkNotificationSent removes a queued notification once delivered.
+func (d *DB) MarkNotificationSent(id int64, errMsg string) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, _ = d.sql.Exec(`UPDATE notifications SET sent_at = ?, error = ? WHERE id = ?`, nowUnix(), errMsg, id)
+}
+
+// NotificationsSentSince counts deliveries after a timestamp (daily cap).
+func (d *DB) NotificationsSentSince(ts int64) int {
+	var n int
+	_ = d.sql.QueryRow(`SELECT COUNT(*) FROM notifications WHERE sent_at >= ? AND error = ''`, ts).Scan(&n)
+	return n
 }
