@@ -149,6 +149,15 @@ changes, so ABS keeps updating normally.
 Building from source on the NAS also works (`build: ./abs-series-ext` with the source
 copied into the project folder) — useful only when testing unreleased changes.
 
+> **Synology project names.** Container Manager names a project after its folder in
+> snake_case (`audiobookshelf_with_libation`), while the `docker compose` CLI derives it from
+> the folder name without separators (`audiobookshelfwithlibation`). A CLI command from that
+> folder then looks for its own project, finds no such container and reports
+> `service "x" is not running` — even though the container is up. Either use Container
+> Manager's UI, or pass the name explicitly:
+> `sudo docker compose -p audiobookshelf_with_libation up -d abs-series-ext`. For one-off
+> commands, `docker exec <container> …` sidesteps the whole question.
+
 Undo the cutover at any time by pointing `abs-theme` back at `http://audiobookshelf:80`
 and running `sudo docker compose up -d abs-theme` — that is a ~2 second container
 recreate and leaves the extension running but unused.
@@ -384,6 +393,27 @@ rebuilt automatically after an upgrade.
 | `401` in the browser console | The ABS access token changed mid-request — the script retries; a hard reload fixes the rest |
 | Wrong books listed | Increase `CACHE_TTL_HOURS`? No — press **Refresh**, or set `CACHE_TTL_HOURS` lower; wrong *series* matches are a matching bug, please report |
 | Page scrolls back to the top on its own | Fixed in 1.1; make sure you run the current image. Append `?absx-debug=1` to a series URL and watch the console for `[absx] layout …` / `[absx] reclaim scroll …` lines to see what is happening |
+| No notifications, `invested` is `0` everywhere | Rows written by an older build keep `0` for the new `invested`/`max_progress` columns until each series is re-checked, and the worker skips series younger than `CACHE_TTL_HOURS`. Do one forced pass: `CACHE_TTL_HOURS: "0"` + `MAX_REFRESH_PER_RUN: "100"`, restart, wait for `worker cycle finished`, then set both back |
+| Notifications queued but never sent | `NTFY_URL`/`NTFY_TOPIC`/`NTFY_TOKEN` must all be set — with any of them empty the queue just grows. Check `docker logs` for `push failed …`, and that `NOTIFY` is `true` |
+| Silence although a volume was added | The series has no listening progress for `NOTIFY_USER` (default: the API token's owner) above `NOTIFY_MIN_PROGRESS`; the first scan of a series only records a baseline |
+
+### Testing the notification chain without waiting for a real release
+
+Delete one volume row (and its ledger entry) and refresh that series — the diff treats it
+as newly discovered and pushes:
+
+```bash
+# pick a series id and an unowned volume ASIN
+sqlite3 ./series-ext/absx.db "select series_id, asin, title from volumes where kind='missing' limit 5;"
+sqlite3 ./series-ext/absx.db "delete from volumes where asin='<ASIN>'; delete from notifications where asin='<ASIN>';"
+
+curl -H "Authorization: Bearer <ABS API key>" \
+     http://<host>/series-ext/api/series/<series id>/refresh
+docker logs --tail 20 abs-series-ext | grep -i notify   # -> [notify] pushed "..."
+```
+
+Add `NOTIFY_DEBUG=1` to see `queued …` lines without publishing anything.
+A manual refresh also flushes the queue immediately, so no 15-minute wait.
 
 ## Development
 
