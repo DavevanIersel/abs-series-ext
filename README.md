@@ -36,6 +36,8 @@ volume order** — #1, #2, **#3**, **#4**, #5, … — not appended in a separat
 - Your real book cards stay real book cards: clicking, hover controls, context menus
   and progress all keep working
 - English editions only; omnibus/box-sets and other-language editions are filtered out
+- Series where you own every volume are **left completely untouched** — the grid is only
+  re-laid out when there is something to interleave
 - A small `↻ Refresh from Audible` link under the grid re-checks the series
 - Results are cached per series (default 24 h) and the rest of the library is warmed in
   the background after anyone opens one series
@@ -193,6 +195,11 @@ spaced out (~0.7 s) and cached for 24 h.
 
 - **Nothing to rebuild or patch.** Pull the new ABS image and restart;
   `abs-series-ext` keeps proxying and injecting.
+- ABS 2.37+ renders the series page as a virtualised, paged bookshelf
+  (`LazyBookshelf`): rows show skeleton cards first and real cards are mounted
+  afterwards, and cards are re-mounted while scrolling. The extension waits for
+  card geometry to settle before touching the grid, and does nothing at all on a
+  series that has no gap to show.
 - If a future ABS release changes the series-page DOM, the block may stop appearing.
   The script uses structural detection (book cards + sequence badges) with fallbacks,
   so minor changes are tolerated; a major redesign would need an update to `web/app.js`.
@@ -215,7 +222,8 @@ rebuilt automatically after an upgrade.
 | Symptom | Check |
 |---|---|
 | No block on any series | `curl http://<host>/series-ext/api/health` through the proxy; check `INJECT`, and that the extension is between the browser and ABS |
-| Block on some series only | Those series are unmatched or already complete (nothing to show) |
+| Block on some series only | Those series are unmatched, or you own every volume (nothing to show) |
+| Cards piled up / overlapping | Fixed in 1.1: the grid is only re-laid out when there is a gap to show, and never before ABS has sized its cards. Update the image, then hard-reload once |
 | Covers are blank | Outbound access to `m.media-amazon.com`; see container logs |
 | `401` in the browser console | The ABS access token changed mid-request — the script retries; a hard reload fixes the rest |
 | Wrong books listed | Increase `CACHE_TTL_HOURS`? No — press **Refresh**, or set `CACHE_TTL_HOURS` lower; wrong *series* matches are a matching bug, please report |

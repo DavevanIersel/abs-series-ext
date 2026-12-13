@@ -124,6 +124,7 @@
       '.absx-meta{margin:2px 0 0;font-size:var(--absx-meta);line-height:19px;opacity:.5}',
       '.absx-date{margin:1px 0 0;font-size:var(--absx-meta);line-height:19px;color:#e3bd7d;opacity:.95}',
       '.absx-spacer{width:1px;pointer-events:none}',
+      '.absx-pending .absx-card{visibility:hidden}',
       '.absx-foot{padding:0 32px;text-align:left}',
       '.absx-refresh{background:none;border:0;color:inherit;opacity:.42;font:inherit;font-size:11px;',
       '  cursor:pointer;padding:2px 4px;border-radius:6px}',
@@ -391,7 +392,6 @@
   function layout(wrap, data) {
     var shelf = document.querySelector('#bookshelf');
     if (!shelf) return false;
-    activate(shelf);
 
     var owned = ownedCards();
     var byTitle = {};
@@ -409,13 +409,32 @@
     (data.upcoming || []).forEach(function (b) { wanted.push({ b: b, soon: true }); });
     wanted = wanted.filter(function (x) { return !ownedSeq[seqOf(x.b.sequence)]; });
 
-    if (!items.length && !wanted.length) return false;
+    var grid = wrap.__absx;
+
+    // Nothing to add to this series: leave ABS's grid completely untouched.
+    // Repositioning cards we do not need to move is pure risk (and was the
+    // cause of piled-up cards on complete series).
+    if (!wanted.length) {
+      if (grid.key) {
+        grid.cards.forEach(function (c) { c.remove(); });
+        grid.cards = [];
+        grid.key = '';
+      }
+      if (grid.spacer.style.height) grid.spacer.style.height = '0px';
+      wrap.classList.remove('absx-pending');
+      teardown(shelf);
+      dbg('nothing to add, stock grid kept');
+      return true;
+    }
+
+    activate(shelf);
+
+    if (!items.length) return false;
 
     // Cards are only rebuilt when the data changes; layout runs independently.
     var key = data.status + '|' + wanted.map(function (x) {
       return (x.soon ? 'u' : 'm') + x.b.sequence + ':' + x.b.asin;
     }).join(',');
-    var grid = wrap.__absx;
     if (grid.key !== key) {
       grid.cards.forEach(function (c) { c.remove(); });
       grid.cards = wanted.map(function (x) {
@@ -438,7 +457,15 @@
 
     var probeCard = owned[0];
     var w = cardWidth(probeCard);
-    var h = probeCard ? Math.round(probeCard.getBoundingClientRect().height) : w + 57;
+    var h = probeCard ? Math.round(probeCard.getBoundingClientRect().height) : 0;
+    // ABS mounts its cards in stages (skeleton -> card). Positioning while a
+    // card has no height yet produces an overlapping grid, so wait for it.
+    if (h < 100 || w < 80) {
+      wrap.classList.add('absx-pending');
+      dbg('cards not measured yet', w + 'x' + h);
+      return true;
+    }
+    wrap.classList.remove('absx-pending');
     var gap = 24;
 
     var shelfPadL = parseFloat(getComputedStyle(shelf).paddingLeft) || 0;
