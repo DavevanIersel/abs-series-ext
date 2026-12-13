@@ -67,6 +67,14 @@ services:
       AUDIBLE_REGION: "com"          # com, de, co.uk, ca, au, in, es, fr, it
       CACHE_TTL_HOURS: "24"
       INJECT: "true"                 # false = proxy only, no UI change
+      ABS_API_TOKEN: "${ABS_API_TOKEN:-}"   # ABS API key: enables the background worker
+      NOTIFY: "true"                 # notifications (needs the ntfy block below)
+      NTFY_URL: "http://ntfy:80"
+      NTFY_TOPIC: "${NTFY_TOPIC:-absx}"
+      NTFY_TOKEN: "${NTFY_TOKEN:-}"  # write-only token from ntfy
+      NOTIFY_MIN_PROGRESS: "0.10"
+      NOTIFY_MAX_PER_DAY: "5"
+      NOTIFY_QUIET_HOURS: "23:00-07:00"
       TZ: "Europe/Amsterdam"
     volumes:
       - ./series-ext:/data           # cache + downloaded covers
@@ -78,6 +86,22 @@ services:
     # ...
     environment:
       ABS_UPSTREAM: "http://abs-series-ext:80"   # was http://audiobookshelf:80
+
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: ntfy
+    restart: unless-stopped
+    command: serve
+    environment:
+      NTFY_BASE_URL: "${NTFY_BASE_URL:-http://localhost:8085}"
+      NTFY_BEHIND_PROXY: "${NTFY_BEHIND_PROXY:-false}"
+      TZ: "Europe/Amsterdam"
+    volumes:
+      - ./ntfy/server.yml:/etc/ntfy/server.yml:ro   # auth config, see Notifications
+      - ./ntfy/data:/var/cache/ntfy                 # users, tokens, message cache
+    ports:
+      - 8085:80
+    networks: [internal]
 ```
 
 Build and start:
@@ -114,6 +138,13 @@ changes, so ABS keeps updating normally.
    ```
 
 4. Open any series page through your usual URL and press **↻ Refresh from Audible**.
+5. Notifications are optional and additive — add the `ntfy` service, create the two
+   tokens, add the `ntfy.example.com` public hostname to the existing tunnel, and put
+   `ABS_API_TOKEN`, `NTFY_TOPIC`, `NTFY_TOKEN`, `NTFY_BASE_URL`, `NTFY_BEHIND_PROXY` in
+   the stack's `.env` (see *Self-hosted ntfy behind the Cloudflare tunnel*). Synology's
+   Container Manager only accepts env vars for standalone containers, not for compose
+   projects, so those values belong in `.env` next to `docker-compose.yml`, not in the
+   project's web UI.
 
 Building from source on the NAS also works (`build: ./abs-series-ext` with the source
 copied into the project folder) — useful only when testing unreleased changes.
@@ -185,6 +216,73 @@ next flush (the worker retries every 15 minutes). The first scan of a series nev
 notifies — it only records a baseline. Tapping a push opens the Audible product page.
 
 The queue is durable: if ntfy is down or restarting, messages stay pending and are retried.
+
+### Self-hosted ntfy behind the Cloudflare tunnel
+
+The compose block above runs ntfy with `./ntfy/server.yml`, which turns authentication on
+and denies everything by default — the container is reachable from the internet, so that
+matters:
+
+```yaml
+base-url: "http://localhost:8085"   # override with NTFY_BASE_URL (https://ntfy.example.com)
+listen-http: ":80"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "24h"
+auth-file: "/var/cache/ntfy/user.db"
+auth-default-access: "deny-all"
+enable-login: true                  # web UI at /, handy to read what was sent
+keepalive-interval: "45s"           # stays under Cloudflare's idle cutoff for SSE
+behind-proxy: false                 # true on the NAS (cloudflared in front)
+```
+
+Two users, one token each: `publisher` may only **write** to the topic (the sidecar) and
+your own user may **read**. Create them once — they are stored in `./ntfy/data/user.db`,
+so they survive container updates:
+
+```bash
+docker compose exec -e NTFY_PASSWORD='choose-a-long-password' ntfy ntfy user add --role=user publisher
+docker compose exec -e NTFY_PASSWORD='choose-a-long-password' ntfy ntfy user add --role=user dave
+docker compose exec ntfy ntfy access publisher absx write-only
+docker compose exec ntfy ntfy access dave absx read-write
+docker compose exec ntfy ntfy token add --label=sidecar publisher   # -> tk_... for NTFY_TOKEN
+docker compose exec ntfy ntfy token add --label=phone dave          # -> tk_... for the phone app
+```
+
+Put the `sidecar` token in `.env` as `NTFY_TOKEN=` (plus `NTFY_TOPIC=absx`) and
+`docker compose up -d abs-series-ext`.
+
+Expose it through the **existing** tunnel (no new container, no new credentials): the
+tunnel is remotely managed, so in the Cloudflare dashboard add a public hostname —
+Zero Trust → Networks → Tunnels → your tunnel → Public Hostname:
+
+| Public hostname | Path | Service |
+|---|---|---|
+| `ntfy.example.com` | *(empty)* | `http://ntfy:80` |
+
+Then set in `.env` on the NAS and recreate ntfy:
+
+```
+NTFY_BASE_URL=https://ntfy.example.com
+NTFY_BEHIND_PROXY=true
+```
+
+`cloudflared` must share the `internal` network with `ntfy` (it already does if it is in
+the same compose file). Do **not** put Cloudflare Access in front of this hostname — the
+phone app cannot authenticate to it. ntfy's own tokens are the access control.
+`keepalive-interval: 45s` keeps the app's stream under Cloudflare's ~100 s idle cutoff.
+
+Phone: install the ntfy app → *Add subscription* → server `https://ntfy.example.com`,
+topic `absx`, and paste the `phone` token under *Settings → Access token*. Tapping a
+notification opens the Audible page for that volume.
+
+> Instant delivery when the app is closed relies on Android keeping the connection.
+> If your phone is aggressive about background apps, enable ntfy's upstream
+> (`NTFY_UPSTREAM_BASE_URL: "https://ntfy.sh"`) so it can use Firebase, or set the app's
+> subscription to *Instant* and exclude it from battery optimisation.
+
+Revert notifications without touching anything else: set `NOTIFY: "false"` (or drop the
+`NOTIFY_*`/`NTFY_*` vars) and `docker compose up -d abs-series-ext`. Removing the `ntfy`
+service afterwards is safe — nothing else references it.
 ### Data
 
 Everything the extension knows lives in SQLite at `/data/absx.db`:
@@ -196,6 +294,10 @@ Everything the extension knows lives in SQLite at `/data/absx.db`:
 
 Covers are JPEGs in `/data/covers`; the JSON files from older versions are imported once
 (when the database is empty) and then ignored. Nothing is written to Audiobookshelf.
+
+The database uses the rollback journal (`journal_mode=DELETE`, `synchronous=FULL`) rather
+than WAL on purpose: WAL silently lost writes on Docker Desktop bind mounts, and the
+volume here is tiny enough that the difference is unmeasurable.
 ## Turning it off / reverting
 
 | Goal | Do this |
