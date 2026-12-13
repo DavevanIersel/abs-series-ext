@@ -131,8 +131,8 @@ func (d *DB) PutPayload(p *Payload) error {
 
 	type vol struct {
 		asin, seqLabel, title, kind, release, narrators, imageURL string
-		seq                                                      float64
-		runtime                                                  int
+		seq                                                       float64
+		runtime                                                   int
 	}
 	var vols []vol
 	add := func(list []Book, kind string) {

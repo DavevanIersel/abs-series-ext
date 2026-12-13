@@ -133,6 +133,8 @@ type Server struct {
 	seriesMu     sync.Map // seriesID -> *sync.Mutex
 	prefetchMu   sync.Mutex
 	lastPrefetch map[string]time.Time
+	ownedMu      sync.Mutex
+	ownedCache   map[string]ownedSet
 	worker       workerState
 }
 
@@ -191,7 +193,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleExt(w, r, tail)
 		return
 	}
+	if id, ok := gapIDFromPath(r.URL.Path); ok {
+		if s.handleGapPath(w, r, id) {
+			return
+		}
+	}
 	s.proxy.ServeHTTP(w, r)
+}
+
+// gapIDFromPath finds an "absx-<asin>" id anywhere in the path, e.g.
+// /audiobookshelf/api/items/absx-B07424XXN2/cover or /audiobookshelf/item/absx-B07424XXN2.
+func gapIDFromPath(p string) (string, bool) {
+	i := strings.Index(p, gapIDPrefix)
+	if i < 0 {
+		return "", false
+	}
+	rest := p[i+len(gapIDPrefix):]
+	end := len(rest)
+	for j, c := range rest {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			end = j
+			break
+		}
+	}
+	if end == 0 {
+		return "", false
+	}
+	return gapIDPrefix + rest[:end], true
 }
 
 // extTail matches "/series-ext/<tail>" anywhere in the path so it works with or

@@ -131,6 +131,32 @@ func (s *Server) libraries(token string) ([]struct {
 	return out.Libraries, nil
 }
 
+// seriesItemsRaw returns the series' owned items as generic JSON objects, so the
+// merge can hand them back untouched.
+func (s *Server) seriesItemsRaw(token, libraryID, seriesID string) ([]map[string]any, error) {
+	filter := "series." + base64.RawStdEncoding.EncodeToString([]byte(seriesID))
+	var all []map[string]any
+	for page := 0; page < 20; page++ {
+		q := url.Values{}
+		q.Set("limit", "100")
+		q.Set("page", strconv.Itoa(page))
+		q.Set("minified", "1")
+		q.Set("filter", filter)
+		var out struct {
+			Results []map[string]any `json:"results"`
+			Total   int              `json:"total"`
+		}
+		if err := s.absGet(token, "/api/libraries/"+url.PathEscape(libraryID)+"/items?"+q.Encode(), &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Results...)
+		if len(out.Results) == 0 || len(all) >= out.Total {
+			break
+		}
+	}
+	return all, nil
+}
+
 func ownedFromItems(items []absItem, seriesID string) ownedInfo {
 	info := ownedInfo{
 		sequences: map[float64]bool{},

@@ -30,20 +30,20 @@ type OwnedBook struct {
 }
 
 type Payload struct {
-	Version       int    `json:"v"`
-	SeriesID      string `json:"seriesId"`
-	SeriesName    string `json:"seriesName"`
-	Author        string `json:"author"`
-	LibraryID     string `json:"libraryId"`
-	FetchedAt     int64  `json:"fetchedAt"`
-	Status        string `json:"status"` // ok | unmatched | error
-	AudibleSeries string `json:"audibleSeries,omitempty"`
-	OwnedCount    int    `json:"ownedCount"`
-	AudibleCount  int    `json:"audibleCount"`
+	Version       int         `json:"v"`
+	SeriesID      string      `json:"seriesId"`
+	SeriesName    string      `json:"seriesName"`
+	Author        string      `json:"author"`
+	LibraryID     string      `json:"libraryId"`
+	FetchedAt     int64       `json:"fetchedAt"`
+	Status        string      `json:"status"` // ok | unmatched | error
+	AudibleSeries string      `json:"audibleSeries,omitempty"`
+	OwnedCount    int         `json:"ownedCount"`
+	AudibleCount  int         `json:"audibleCount"`
 	Owned         []OwnedBook `json:"owned"`
-	Missing       []Book `json:"missing"`
-	Upcoming      []Book `json:"upcoming"`
-	Error         string `json:"error,omitempty"`
+	Missing       []Book      `json:"missing"`
+	Upcoming      []Book      `json:"upcoming"`
+	Error         string      `json:"error,omitempty"`
 }
 
 // ---------- Audible types ----------

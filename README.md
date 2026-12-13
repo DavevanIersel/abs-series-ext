@@ -18,8 +18,9 @@ Removing it puts you back exactly where you started.
 
 ## What you get
 
-On a series page the greyed-out cards are **interleaved with your own books in
-volume order** — #1, #2, **#3**, **#4**, #5, … — not appended in a separate section:
+On a series page the missing volumes appear as **dimmed cards interleaved with your own
+books in volume order** — #1, #2, **#3**, **#4**, #5, … — rendered by Audiobookshelf
+itself:
 - **Not in library** — released volumes you do not own appear as dimmed cards with a
   dashed outline and a `Not in library` label
 - **Coming &lt;date&gt;** — announced/pre-order volumes appear (less dimmed) with the
@@ -190,19 +191,28 @@ None of these touch ABS, your library, or its database.
    Multiple editions of the same volume collapse to one card, preferring the edition
    whose narrator matches the volumes you already own.
 
-### How the ordering works
+### How the gap cards are rendered
 
-Audiobookshelf positions each book card absolutely inside per-row containers. To
-interleave, the extension temporarily takes over positioning of that one grid
-(`#bookshelf`): it merges your cards with the missing/upcoming ones by volume number
-and places them on a uniform grid. Your cards are moved, not cloned, so their click
-handlers and hover controls are untouched. ABS rewrites its own positions when it
-re-lays out (resize, re-render); the extension re-applies within a frame. Leaving the
-series page restores the original positions.
+The gap volumes are merged into Audiobookshelf's own API response for the series page
+(`/api/libraries/<lib>/items?filter=series.<id>`) as synthetic library items
+(`absx-<ASIN>`). ABS then sorts, paginates, virtualises and styles them exactly like your
+own books - the extension never repositions a card, so there is nothing to race with the
+bookshelf's virtualiser.
 
-Audible's catalogue API is unofficial but has been stable for years. Requests are
-spaced out (~0.7 s) and cached for 24 h.
+* A series with nothing to add gets a **byte-identical** response: the extension is
+  invisible there.
+* Owned items are read from ABS once per page (briefly cached) and the merged list is
+  sliced for whatever `page`/`limit` ABS asked for, so paging stays consistent.
+* Covers come from `/api/items/absx-<ASIN>/cover`, served from the local cache (no
+  hotlinking to Amazon from the browser). `/item/absx-<ASIN>` redirects to Audible, so
+  middle-click and "open in new tab" work too.
+* `app.js` is decoration only: dimming, the `Not in library` / `Coming <date>` tag, the
+  `Audible ↗` hint and the refresh button.
+* The series header counts the volumes shown (yours + the gaps), because ABS derives that
+  counter from the merged list.
 
+Audible's catalogue API is unofficial but has been stable for years. Requests are spaced
+out (~0.7 s) and cached for 24 h.
 ## Updating Audiobookshelf
 
 - **Nothing to rebuild or patch.** Pull the new ABS image and restart;
