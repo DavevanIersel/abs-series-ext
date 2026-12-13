@@ -20,13 +20,16 @@ type Book struct {
 	Narrators   []string `json:"narrators,omitempty"`
 	Cover       string   `json:"cover,omitempty"` // relative to the extension base: img/<asin>.jpg
 	ImageURL    string   `json:"imageUrl,omitempty"`
+	// EbookOnly marks a missing audiobook for a volume where only the ebook is owned.
+	EbookOnly bool `json:"ebookOnly,omitempty"`
 }
 
 // OwnedBook lets the injected UI map a rendered card back to its volume number
 // without trusting the card's badge label (it can disappear while hovering).
 type OwnedBook struct {
-	Sequence string `json:"sequence"`
-	Title    string `json:"title"`
+	Sequence  string `json:"sequence"`
+	Title     string `json:"title"`
+	EbookOnly bool   `json:"ebookOnly,omitempty"`
 }
 
 type Payload struct {
@@ -168,6 +171,7 @@ func authorMatches(productAuthors []string, absAuthor string) bool {
 
 type ownedInfo struct {
 	sequences map[float64]bool
+	ebookOnly map[float64]bool
 	titles    []string
 	narrators map[string]bool
 	author    string
@@ -399,7 +403,8 @@ func buildPayload(seriesID, seriesName, libraryID string, owned ownedInfo, produ
 		if owned.sequences[f] {
 			continue
 		}
-		if titleIsOwned(ownedTitles, c.title) {
+		ebookOnly := owned.ebookOnly[f]
+		if !ebookOnly && titleIsOwned(ownedTitles, c.title) {
 			continue
 		}
 		b := Book{
@@ -410,6 +415,7 @@ func buildPayload(seriesID, seriesName, libraryID string, owned ownedInfo, produ
 			RuntimeMin: c.product.RuntimeLengthMin,
 			Narrators:  c.narrators,
 			ImageURL:   coverURL(c.product),
+			EbookOnly:  ebookOnly,
 		}
 		if b.ASIN != "" {
 			b.Cover = "img/" + b.ASIN + ".jpg"

@@ -86,16 +86,21 @@ func (s *Server) mergeSeriesItems(libraryID, seriesID, token string, query url.V
 		owned map[string]any
 		gap   *Book
 	}
-	bySeq := map[float64]map[string]any{}
 	var slots []slot
 	seen := map[float64]bool{}
 	for _, it := range items {
 		seq, ok := itemSequence(it)
-		if !ok || seen[seq] {
+		if !ok {
 			continue
 		}
-		seen[seq] = true
-		bySeq[seq] = it
+		if seen[seq] && itemHasAudio(it) {
+			continue
+		}
+		// An ebook-only item shares its sequence with the missing audiobook, so
+		// it must not block the gap card (it is inserted right after it).
+		if itemHasAudio(it) {
+			seen[seq] = true
+		}
 		slots = append(slots, slot{seq: seq, owned: it})
 	}
 	addGaps := func(list []Book) {
@@ -194,6 +199,21 @@ func itemSequence(it map[string]any) (float64, bool) {
 	}
 	seq, _ := series["sequence"].(string)
 	return sequenceFloat(seq)
+}
+
+// itemHasAudio mirrors absItem.hasAudio for the raw JSON the merge rewrites.
+func itemHasAudio(it map[string]any) bool {
+	media, _ := it["media"].(map[string]any)
+	if media == nil {
+		return true // unknown: assume it blocks a gap, safest for the layout
+	}
+	if n, ok := media["numAudioFiles"].(float64); ok && n > 0 {
+		return true
+	}
+	if n, ok := media["numTracks"].(float64); ok && n > 0 {
+		return true
+	}
+	return false
 }
 
 func anyString(v any) string {

@@ -139,6 +139,7 @@
   function tagFor(book) {
     if (!book) return 'Not in library';
     if (book.upcoming) return book.releaseDate ? 'Coming ' + fmtDate(book.releaseDate) : 'Announced';
+    if (book.ebookOnly) return 'Audiobook missing';
     return 'Not in library';
   }
 

@@ -29,7 +29,16 @@ type absItem struct {
 				Sequence string `json:"sequence"`
 			} `json:"series"`
 		} `json:"metadata"`
+		EbookFormat   string `json:"ebookFormat"`
+		NumAudioFiles int    `json:"numAudioFiles"`
+		NumTracks     int    `json:"numTracks"`
 	} `json:"media"`
+}
+
+// hasAudio reports whether the item actually contains an audiobook. An item that
+// only carries an ebook still shows up in the series, but the audio is missing.
+func (a absItem) hasAudio() bool {
+	return a.Media.NumAudioFiles > 0 || a.Media.NumTracks > 0
 }
 
 type absItemsPage struct {
@@ -160,6 +169,7 @@ func (s *Server) seriesItemsRaw(token, libraryID, seriesID string) ([]map[string
 func ownedFromItems(items []absItem, seriesID string) ownedInfo {
 	info := ownedInfo{
 		sequences: map[float64]bool{},
+		ebookOnly: map[float64]bool{},
 		narrators: map[string]bool{},
 	}
 	authorVotes := map[string]int{}
@@ -180,8 +190,13 @@ func ownedFromItems(items []absItem, seriesID string) ownedInfo {
 		}
 		if md.Series != nil && md.Series.Sequence != "" {
 			if f, ok := sequenceFloat(md.Series.Sequence); ok {
-				info.sequences[f] = true
-				info.books = append(info.books, OwnedBook{Sequence: md.Series.Sequence, Title: md.Title})
+				if it.hasAudio() {
+					info.sequences[f] = true
+				} else {
+					// Only the ebook is here: the volume still needs an audiobook.
+					info.ebookOnly[f] = true
+				}
+				info.books = append(info.books, OwnedBook{Sequence: md.Series.Sequence, Title: md.Title, EbookOnly: !it.hasAudio()})
 			}
 		}
 	}
