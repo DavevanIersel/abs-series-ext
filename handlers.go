@@ -104,7 +104,7 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 			"ok":        true,
 			"inject":    s.cfg.Inject,
 			"region":    s.cfg.AudibleHost,
-			"version":   "2.1",
+			"version":   "2.2",
 			"series":    series,
 			"volumes":   volumes,
 			"worker":    s.worker.snapshot(),
@@ -126,6 +126,18 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 
 	if asin, ok := strings.CutPrefix(tail, "img/"); ok {
 		s.handleCover(w, r, strings.TrimSuffix(asin, ".jpg"))
+		return
+	}
+
+	// /series-ext/go/<ASIN> — a hop the Audible app does not claim, so the phone
+	// opens a browser instead of deep-linking into the store app for another region.
+	if asin, ok := strings.CutPrefix(tail, "go/"); ok {
+		asin = strings.ToUpper(strings.TrimSuffix(asin, "/"))
+		if !asinRe.MatchString(asin) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, audibleClick(asin), http.StatusFound)
 		return
 	}
 

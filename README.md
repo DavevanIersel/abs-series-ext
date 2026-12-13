@@ -186,6 +186,7 @@ recreate and leaves the extension running but unused.
 | `NOTIFY_QUIET_HOURS` | `23:00-07:00` | No pushes in this window; they queue and go out after it |
 | `ABS_PUBLIC_URL` | *(unset)* | Public base URL of Audiobookshelf incl. base path, e.g. `https://abs.example/audiobookshelf`. Adds an "Audiobookshelf" button next to "Audible" that opens the series page |
 | `NOTIFY_ICON_URL` | *(unset)* | Optional PNG/JPEG shown as the notification's large icon (the cover already goes in `attach`) |
+| `NOTIFY_AUDIBLE_LINK` | `direct` | `direct` links straight to `audible.<tld>/pd/<ASIN>`; `ext` links to `<ABS_PUBLIC_URL>/series-ext/go/<ASIN>`, which redirects there. Use `ext` when tapping opens the Audible **app** and it claims the title is "not available in your country" — the app resolves ASINs against the device's store, while a browser follows the redirect to the right marketplace. Requires `ABS_PUBLIC_URL` |
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
@@ -221,12 +222,13 @@ subscribe to the topic). A push is sent only when both hold:
 | `date_change` | an upcoming volume's release date moved |
 | `release_day` | a volume reached its release date |
 
-Deliveries are batched per volume: one push per new volume, and only when a single series
-gains 3 or more volumes in one flush is a summary push sent instead (`5 new volumes in
-Defiance of the Fall`). Each volume/kind pair notifies **once** (a ledger lives in SQLite),
-`NOTIFY_MAX_PER_DAY` caps the pushes per day, and anything generated during
-`NOTIFY_QUIET_HOURS` waits and goes out on the next flush (the worker retries every 15
-minutes). The first scan of a series never notifies — it only records a baseline.
+Deliveries are one push per volume — a grouped message would carry one cover, one date
+range and one ambiguous link for several different books. Each volume/kind pair notifies
+**once** (a ledger lives in SQLite), `NOTIFY_MAX_PER_DAY` caps the pushes per day, and
+anything generated during `NOTIFY_QUIET_HOURS` waits and goes out on the next flush (the
+worker retries every 15 minutes). The first scan of a series never notifies — it only
+records a baseline. Two flushes never run concurrently, so a manual refresh racing the
+worker cannot deliver the same volume twice or leave one behind.
 
 What a push contains:
 
@@ -238,7 +240,7 @@ What a push contains:
 | emoji | 📚🆕 new volume, 📅 pre-order, ⏳ date moved, 🎉 out today |
 | priority | 3 · 2 · 2 · 4, so only "out today" pops over |
 | buttons | `Audible`, plus `Audiobookshelf` when `ABS_PUBLIC_URL` is set |
-| tap | opens the Audible product page |
+| tap | opens the Audible product page (or `/series-ext/go/<ASIN>`, see `NOTIFY_AUDIBLE_LINK`) |
 
 The queue is durable: if ntfy is down or restarting, messages stay pending and are retried.
 Flushes are serialised, so a manual refresh racing the worker cannot deliver a push twice.
@@ -415,6 +417,7 @@ rebuilt automatically after an upgrade.
 | No notifications, `invested` is `0` everywhere | Rows written by an older build keep `0` for the new `invested`/`max_progress` columns until each series is re-checked, and the worker skips series younger than `CACHE_TTL_HOURS`. Do one forced pass: `CACHE_TTL_HOURS: "0"` + `MAX_REFRESH_PER_RUN: "100"`, restart, wait for `worker cycle finished`, then set both back |
 | Notifications queued but never sent | `NTFY_URL`/`NTFY_TOPIC`/`NTFY_TOKEN` must all be set — with any of them empty the queue just grows. Check `docker logs` for `push failed …`, and that `NOTIFY` is `true` |
 | Silence although a volume was added | The series has no listening progress for `NOTIFY_USER` (default: the API token's owner) above `NOTIFY_MIN_PROGRESS`; the first scan of a series only records a baseline |
+| Tapping a push opens the Audible app and says "not available in your country or region" | The app looks the ASIN up in the device's marketplace. Set `NOTIFY_AUDIBLE_LINK=ext` so the link goes through `/series-ext/go/<ASIN>` and opens in a browser instead. The real fix, if you buy from a non-`.com` store, is `AUDIBLE_REGION` — see below |
 
 ### Testing the notification chain without waiting for a real release
 

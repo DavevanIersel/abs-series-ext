@@ -41,6 +41,7 @@ type Config struct {
 	QuietHours       string
 	AbsPublicURL     string
 	NotifyIconURL    string
+	AudibleLinkMode  string
 	RefreshHour      int
 	MaxPrefetch      int
 	RequestTimeout   time.Duration
@@ -145,6 +146,7 @@ func loadConfig() Config {
 		QuietHours:       env("NOTIFY_QUIET_HOURS", "23:00-07:00"),
 		AbsPublicURL:     strings.TrimRight(env("ABS_PUBLIC_URL", ""), "/"),
 		NotifyIconURL:    env("NOTIFY_ICON_URL", ""),
+		AudibleLinkMode:  strings.ToLower(env("NOTIFY_AUDIBLE_LINK", "direct")),
 		RefreshHour:      envInt("REFRESH_HOUR", 3),
 		MaxPrefetch:      envInt("MAX_PREFETCH_PER_RUN", 60),
 		RequestTimeout:   time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,

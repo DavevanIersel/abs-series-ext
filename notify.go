@@ -69,11 +69,11 @@ func (s *Server) flushNotifications() {
 	if !s.cfg.Notify || s.cfg.NtfyURL == "" || s.cfg.NtfyTopic == "" {
 		return
 	}
-	// A manual refresh and the worker tick can flush at the same time; without this
-	// both would read the same pending rows and deliver them twice.
-	if !s.notifyMu.TryLock() {
-		return
-	}
+	// A manual refresh and the worker tick can flush at the same time. They must not
+	// overlap (both would read the same pending rows and deliver them twice), but the
+	// later one must also not give up: it re-reads the queue after the first finishes,
+	// so volumes enqueued in between still go out immediately.
+	s.notifyMu.Lock()
 	defer s.notifyMu.Unlock()
 	if inQuietHours(s.cfg.QuietHours, time.Now()) {
 		return
@@ -90,54 +90,29 @@ func (s *Server) flushNotifications() {
 		return
 	}
 
-	grouped := map[string][]Notification{}
-	var order []string
+	// One push per volume: a grouped message would have one cover, one date range and
+	// one link for several different books. The daily cap is the only brake.
 	for _, n := range pending {
-		if _, ok := grouped[n.SeriesID]; !ok {
-			order = append(order, n.SeriesID)
+		if budget <= 0 {
+			notifyLog("daily cap reached, %d notification(s) stay queued", len(pending))
+			return
 		}
-		grouped[n.SeriesID] = append(grouped[n.SeriesID], n)
-	}
-
-	for _, seriesID := range order {
-		items := grouped[seriesID]
-		batches := [][]Notification{}
-		if len(items) >= notifyBatchThreshold {
-			batches = append(batches, items)
+		msg := s.composeMessage(n)
+		err := s.pushNtfy(msg)
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+			notifyLog("push failed for %q: %v", msg.Title, err)
 		} else {
-			for i := range items {
-				batches = append(batches, items[i:i+1])
-			}
+			notifyLog("pushed %q", msg.Title)
+			budget--
 		}
-
-		for _, batch := range batches {
-			if budget <= 0 {
-				notifyLog("daily cap reached, %d notification(s) stay queued", len(items))
-				return
-			}
-			msg := s.composeMessage(batch)
-			err := s.pushNtfy(msg)
-			errMsg := ""
-			if err != nil {
-				errMsg = err.Error()
-				notifyLog("push failed for %q: %v", msg.Title, err)
-			} else {
-				notifyLog("pushed %q", msg.Title)
-				budget--
-			}
-			for _, n := range batch {
-				s.store.DB().MarkNotificationSent(n.ID, errMsg)
-			}
-			if err != nil {
-				return // ntfy is down; try again next cycle
-			}
+		s.store.DB().MarkNotificationSent(n.ID, errMsg)
+		if err != nil {
+			return // ntfy is down; try again next cycle
 		}
 	}
 }
-
-// notifyBatchThreshold is how many volumes in one series collapse into a single
-// summary push instead of one notification each.
-const notifyBatchThreshold = 3
 
 // ntfyMessage is the JSON body posted to the ntfy server.
 type ntfyMessage struct {
@@ -176,80 +151,20 @@ func kindMeta(kind string) (tags []string, priority int) {
 	}
 }
 
-// composeMessage builds one push for a single volume, or a summary for a batch.
-func (s *Server) composeMessage(items []Notification) ntfyMessage {
-	if len(items) > 1 {
-		return s.composeBatch(items)
-	}
-	n := items[0]
+// composeMessage builds the push for one volume.
+func (s *Server) composeMessage(n Notification) ntfyMessage {
 	tags, priority := kindMeta(n.Kind)
-	msg := ntfyMessage{
+	return ntfyMessage{
 		Title:    displayTitle(n),
 		Message:  bodyFor(n),
 		Priority: priority,
 		Tags:     tags,
-		Click:    audibleClick(n.ASIN),
+		Click:    s.audibleURL(n.ASIN),
 		Attach:   n.ImageURL,
 		Icon:     s.cfg.NotifyIconURL,
 		Markdown: true,
 		Actions:  s.actionsFor(n),
 	}
-	return msg
-}
-
-func (s *Server) composeBatch(items []Notification) ntfyMessage {
-	first := items[0]
-	tags, _ := kindMeta(first.Kind)
-	labels := make([]string, 0, len(items))
-	for _, n := range items {
-		if n.SeqLabel != "" {
-			labels = append(labels, "#"+n.SeqLabel)
-		} else {
-			labels = append(labels, n.Title)
-		}
-	}
-	body := fmt.Sprintf("%s\n%s", strings.Join(labels, " · "), batchDates(items))
-	return ntfyMessage{
-		Title:    fmt.Sprintf("%s in %s", describeCount(len(items), first), first.SeriesName),
-		Message:  body,
-		Priority: 3,
-		Tags:     tags,
-		Click:    audibleClick(first.ASIN),
-		Attach:   first.ImageURL,
-		Icon:     s.cfg.NotifyIconURL,
-		Markdown: true,
-		Actions:  s.actionsFor(first),
-	}
-}
-
-func describeCount(n int, first Notification) string {
-	noun := "new volumes"
-	if first.Kind == "new_upcoming" {
-		noun = "new pre-orders"
-	}
-	return fmt.Sprintf("%d %s", n, noun)
-}
-
-// batchDates renders "#7 – #11 · 2022-10-26 → 2023-11-15" style context.
-func batchDates(items []Notification) string {
-	var first, last string
-	for _, n := range items {
-		if n.ReleaseDate == "" {
-			continue
-		}
-		if first == "" {
-			first = n.ReleaseDate
-		}
-		last = n.ReleaseDate
-	}
-	if first == "" {
-		return ""
-	}
-	from, to := humanDate(first), humanDate(last)
-	if from == to {
-		return "Released " + from
-	}
-	return from + " → " + to
 }
 
 // bodyFor is the second line group: series context (only when the title does not
@@ -375,7 +290,7 @@ func normaliseWords(s string) string {
 }
 
 func (s *Server) actionsFor(n Notification) []action {
-	acts := []action{{Action: "view", Label: "Audible", URL: audibleClick(n.ASIN)}}
+	acts := []action{{Action: "view", Label: "Audible", URL: s.audibleURL(n.ASIN)}}
 	if s.cfg.AbsPublicURL != "" && n.LibraryID != "" {
 		acts = append(acts, action{
 			Action: "view",
@@ -427,6 +342,17 @@ func daysBetween(fromISO, toISO string) int {
 
 func audibleClick(asin string) string {
 	return "https://" + audibleWWWHost + "/pd/" + asin + "?ipRedirectOverride=true"
+}
+
+// audibleURL is the link a notification points at. With NOTIFY_AUDIBLE_LINK=ext the
+// URL goes through our own /series-ext/go/<asin> redirect: the Audible app claims
+// audible.* links and resolves them against the device's marketplace, which fails
+// for ASINs from another region, whereas a browser follows the redirect fine.
+func (s *Server) audibleURL(asin string) string {
+	if strings.EqualFold(s.cfg.AudibleLinkMode, "ext") && s.cfg.AbsPublicURL != "" {
+		return s.cfg.AbsPublicURL + "/series-ext/go/" + asin
+	}
+	return audibleClick(asin)
 }
 
 // pushNtfy posts one message to the ntfy server.

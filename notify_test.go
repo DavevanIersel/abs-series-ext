@@ -160,7 +160,7 @@ func TestKindMeta(t *testing.T) {
 
 func TestComposeMessageSingle(t *testing.T) {
 	s := &Server{cfg: Config{AbsPublicURL: "https://abs.example/audiobookshelf", NotifyIconURL: "https://abs.example/icon.png"}}
-	msg := s.composeMessage([]Notification{{
+	msg := s.composeMessage(Notification{
 		Kind:        "new_release",
 		ASIN:        "B07424XXN2",
 		SeriesName:  "Chaos Seeds",
@@ -171,7 +171,7 @@ func TestComposeMessageSingle(t *testing.T) {
 		ImageURL:    "https://m.media-amazon.com/images/I/cover.jpg",
 		LibraryID:   "lib-1",
 		SeriesID:    "ser-1",
-	}})
+	})
 	if msg.Title != "The Land: Alliances" {
 		t.Errorf("title = %q", msg.Title)
 	}
@@ -195,26 +195,28 @@ func TestComposeMessageSingle(t *testing.T) {
 	}
 }
 
-func TestComposeMessageNoAbsURLOmitsButton(t *testing.T) {
-	s := &Server{cfg: Config{}}
-	msg := s.composeMessage([]Notification{{Kind: "new_release", ASIN: "B07424XXN2", Title: "X", SeriesName: "S", SeqLabel: "1"}})
-	if len(msg.Actions) != 1 || msg.Actions[0].Label != "Audible" {
-		t.Errorf("without ABS_PUBLIC_URL only Audible should remain, got %+v", msg.Actions)
+func TestAudibleURL(t *testing.T) {
+	direct := &Server{cfg: Config{}}
+	if got := direct.audibleURL("B07424XXN2"); got != "https://www.audible.com/pd/B07424XXN2?ipRedirectOverride=true" {
+		t.Errorf("direct link = %q", got)
+	}
+
+	viaExt := &Server{cfg: Config{AbsPublicURL: "https://abs.example/audiobookshelf", AudibleLinkMode: "ext"}}
+	if want := "https://abs.example/audiobookshelf/series-ext/go/B07424XXN2"; viaExt.audibleURL("B07424XXN2") != want {
+		t.Errorf("ext link = %q, want %q", viaExt.audibleURL("B07424XXN2"), want)
+	}
+
+	// ext without a public URL cannot work; fall back to the direct link.
+	orphan := &Server{cfg: Config{AudibleLinkMode: "ext"}}
+	if got := orphan.audibleURL("B07424XXN2"); got != "https://www.audible.com/pd/B07424XXN2?ipRedirectOverride=true" {
+		t.Errorf("ext without ABS_PUBLIC_URL should fall back, got %q", got)
 	}
 }
 
-func TestComposeBatch(t *testing.T) {
+func TestComposeMessageNoAbsURLOmitsButton(t *testing.T) {
 	s := &Server{cfg: Config{}}
-	items := []Notification{
-		{Kind: "new_release", ASIN: "A1", SeriesName: "Defiance of the Fall", Title: "Defiance of the Fall 7", SeqLabel: "7", ReleaseDate: "2022-10-26"},
-		{Kind: "new_release", ASIN: "A2", SeriesName: "Defiance of the Fall", Title: "Defiance of the Fall 8", SeqLabel: "8", ReleaseDate: "2022-12-30"},
-		{Kind: "new_release", ASIN: "A3", SeriesName: "Defiance of the Fall", Title: "Defiance of the Fall 9", SeqLabel: "9", ReleaseDate: "2023-04-26"},
-	}
-	msg := s.composeMessage(items)
-	if msg.Title != "3 new volumes in Defiance of the Fall" {
-		t.Errorf("title = %q", msg.Title)
-	}
-	if msg.Message != "#7 · #8 · #9\n26 Oct 2022 → 26 Apr 2023" {
-		t.Errorf("message = %q", msg.Message)
+	msg := s.composeMessage(Notification{Kind: "new_release", ASIN: "B07424XXN2", Title: "X", SeriesName: "S", SeqLabel: "1"})
+	if len(msg.Actions) != 1 || msg.Actions[0].Label != "Audible" {
+		t.Errorf("without ABS_PUBLIC_URL only Audible should remain, got %+v", msg.Actions)
 	}
 }
