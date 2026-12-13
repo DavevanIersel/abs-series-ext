@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   title       TEXT NOT NULL DEFAULT '',
   seq_label   TEXT NOT NULL DEFAULT '',
   release_date TEXT NOT NULL DEFAULT '',
+  detail      TEXT NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL DEFAULT 0,
   sent_at     INTEGER NOT NULL DEFAULT 0,
   error       TEXT NOT NULL DEFAULT '',
@@ -100,6 +101,7 @@ func OpenDB(dataDir string) (*DB, error) {
 	for _, stmt := range []string{
 		`ALTER TABLE series ADD COLUMN invested INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE series ADD COLUMN max_progress REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE notifications ADD COLUMN detail TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = conn.Exec(stmt)
 	}
@@ -390,14 +392,15 @@ func (d *DB) VolumeStates(seriesID string) map[string]volumeState {
 }
 
 // EnqueueNotification records one pending notification; duplicates are ignored.
-func (d *DB) EnqueueNotification(seriesID, asin, kind, seriesName, title, seqLabel, releaseDate string) bool {
+// detail carries kind-specific extras (e.g. the previous release date of a move).
+func (d *DB) EnqueueNotification(seriesID, asin, kind, seriesName, title, seqLabel, releaseDate, detail string) bool {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 	res, err := d.sql.Exec(`
-		INSERT INTO notifications (series_id, asin, kind, series_name, title, seq_label, release_date, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notifications (series_id, asin, kind, series_name, title, seq_label, release_date, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(asin, kind) DO NOTHING`,
-		seriesID, asin, kind, seriesName, title, seqLabel, releaseDate, nowUnix())
+		seriesID, asin, kind, seriesName, title, seqLabel, releaseDate, detail, nowUnix())
 	if err != nil {
 		return false
 	}
@@ -415,13 +418,26 @@ type Notification struct {
 	Title       string
 	SeqLabel    string
 	ReleaseDate string
+	Detail      string
+	// Joined from volumes / series for message composition.
+	LibraryID  string
+	ImageURL   string
+	RuntimeMin int
+	Narrators  string
 }
 
-// PendingNotifications returns unsent notifications, oldest first.
+// PendingNotifications returns unsent notifications, oldest first, with the
+// cover/runtime and library id needed to compose the message.
 func (d *DB) PendingNotifications(limit int) []Notification {
 	rows, err := d.sql.Query(`
-		SELECT id, series_id, asin, kind, series_name, title, seq_label, release_date
-		FROM notifications WHERE sent_at = 0 ORDER BY id ASC LIMIT ?`, limit)
+		SELECT n.id, n.series_id, n.asin, n.kind, n.series_name, n.title, n.seq_label,
+		       n.release_date, n.detail,
+		       COALESCE(s.library_id, ''), COALESCE(v.image_url, ''),
+		       COALESCE(v.runtime_min, 0), COALESCE(v.narrators, '')
+		FROM notifications n
+		  LEFT JOIN series s ON s.id = n.series_id
+		  LEFT JOIN volumes v ON v.series_id = n.series_id AND v.asin = n.asin
+		WHERE n.sent_at = 0 ORDER BY n.id ASC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}
@@ -429,7 +445,9 @@ func (d *DB) PendingNotifications(limit int) []Notification {
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.SeriesID, &n.ASIN, &n.Kind, &n.SeriesName, &n.Title, &n.SeqLabel, &n.ReleaseDate); err != nil {
+		if err := rows.Scan(&n.ID, &n.SeriesID, &n.ASIN, &n.Kind, &n.SeriesName, &n.Title,
+			&n.SeqLabel, &n.ReleaseDate, &n.Detail, &n.LibraryID, &n.ImageURL,
+			&n.RuntimeMin, &n.Narrators); err != nil {
 			continue
 		}
 		out = append(out, n)

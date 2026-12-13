@@ -75,6 +75,7 @@ services:
       NOTIFY_MIN_PROGRESS: "0.10"
       NOTIFY_MAX_PER_DAY: "5"
       NOTIFY_QUIET_HOURS: "23:00-07:00"
+      ABS_PUBLIC_URL: "${ABS_PUBLIC_URL:-}"   # enables the "Audiobookshelf" button
       TZ: "Europe/Amsterdam"
     volumes:
       - ./series-ext:/data           # cache + downloaded covers
@@ -183,6 +184,8 @@ recreate and leaves the extension running but unused.
 | `NOTIFY_MIN_PROGRESS` | `0.10` | Progress (0–1) needed in at least one volume of a series |
 | `NOTIFY_MAX_PER_DAY` | `5` | Daily push cap |
 | `NOTIFY_QUIET_HOURS` | `23:00-07:00` | No pushes in this window; they queue and go out after it |
+| `ABS_PUBLIC_URL` | *(unset)* | Public base URL of Audiobookshelf incl. base path, e.g. `https://abs.example/audiobookshelf`. Adds an "Audiobookshelf" button next to "Audible" that opens the series page |
+| `NOTIFY_ICON_URL` | *(unset)* | Optional PNG/JPEG shown as the notification's large icon (the cover already goes in `attach`) |
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
@@ -218,13 +221,28 @@ subscribe to the topic). A push is sent only when both hold:
 | `date_change` | an upcoming volume's release date moved |
 | `release_day` | a volume reached its release date |
 
-Deliveries are batched: several new volumes in one series are a single push listing them.
-Each volume/kind pair notifies **once** (a ledger lives in SQLite), `NOTIFY_MAX_PER_DAY`
-caps the day, and anything generated during `NOTIFY_QUIET_HOURS` waits and goes out on the
-next flush (the worker retries every 15 minutes). The first scan of a series never
-notifies — it only records a baseline. Tapping a push opens the Audible product page.
+Deliveries are batched per volume: one push per new volume, and only when a single series
+gains 3 or more volumes in one flush is a summary push sent instead (`5 new volumes in
+Defiance of the Fall`). Each volume/kind pair notifies **once** (a ledger lives in SQLite),
+`NOTIFY_MAX_PER_DAY` caps the pushes per day, and anything generated during
+`NOTIFY_QUIET_HOURS` waits and goes out on the next flush (the worker retries every 15
+minutes). The first scan of a series never notifies — it only records a baseline.
+
+What a push contains:
+
+| Field | Value |
+|---|---|
+| title | the volume's own title (`The Land: Catacombs`); a bare "Book 7" falls back to `Chaos Seeds #7` |
+| body | the series context in bold — **only if the title does not already contain it** — then released/upcoming date, runtime, or `old → new date (+99 days)` for a move |
+| attachment | the Audible cover (external URL, downloaded by the phone; ntfy needs `attachment-cache-dir`) |
+| emoji | 📚🆕 new volume, 📅 pre-order, ⏳ date moved, 🎉 out today |
+| priority | 3 · 2 · 2 · 4, so only "out today" pops over |
+| buttons | `Audible`, plus `Audiobookshelf` when `ABS_PUBLIC_URL` is set |
+| tap | opens the Audible product page |
 
 The queue is durable: if ntfy is down or restarting, messages stay pending and are retried.
+Flushes are serialised, so a manual refresh racing the worker cannot deliver a push twice.
+
 
 ### Self-hosted ntfy behind the Cloudflare tunnel
 
@@ -237,6 +255,7 @@ base-url: "http://localhost:8085"   # override with NTFY_BASE_URL (https://ntfy.
 listen-http: ":80"
 cache-file: "/var/cache/ntfy/cache.db"
 cache-duration: "24h"
+attachment-cache-dir: "/var/cache/ntfy/attachments"   # required for cover images
 auth-file: "/var/cache/ntfy/user.db"
 auth-default-access: "deny-all"
 enable-login: true                  # web UI at /, handy to read what was sent

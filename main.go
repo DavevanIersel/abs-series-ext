@@ -39,6 +39,8 @@ type Config struct {
 	NotifyMinProg    float64
 	NotifyMaxPerDay  int
 	QuietHours       string
+	AbsPublicURL     string
+	NotifyIconURL    string
 	RefreshHour      int
 	MaxPrefetch      int
 	RequestTimeout   time.Duration
@@ -141,6 +143,8 @@ func loadConfig() Config {
 		NotifyMinProg:    envFloat("NOTIFY_MIN_PROGRESS", 0.10),
 		NotifyMaxPerDay:  envInt("NOTIFY_MAX_PER_DAY", 5),
 		QuietHours:       env("NOTIFY_QUIET_HOURS", "23:00-07:00"),
+		AbsPublicURL:     strings.TrimRight(env("ABS_PUBLIC_URL", ""), "/"),
+		NotifyIconURL:    env("NOTIFY_ICON_URL", ""),
 		RefreshHour:      envInt("REFRESH_HOUR", 3),
 		MaxPrefetch:      envInt("MAX_PREFETCH_PER_RUN", 60),
 		RequestTimeout:   time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
@@ -159,6 +163,7 @@ type Server struct {
 	appJS   []byte
 
 	seriesMu      sync.Map // seriesID -> *sync.Mutex
+	notifyMu      sync.Mutex
 	prefetchMu    sync.Mutex
 	lastPrefetch  map[string]time.Time
 	ownedMu       sync.Mutex
