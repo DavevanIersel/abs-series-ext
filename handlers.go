@@ -99,11 +99,17 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 		return
 
 	case tail == "api/health":
+		series, volumes := s.store.DB().Stats()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"inject":  s.cfg.Inject,
-			"region":  s.cfg.AudibleHost,
-			"version": "1.0",
+			"ok":        true,
+			"inject":    s.cfg.Inject,
+			"region":    s.cfg.AudibleHost,
+			"version":   "2.0",
+			"series":    series,
+			"volumes":   volumes,
+			"worker":    s.worker.snapshot(),
+			"refreshIn": int(s.cfg.RefreshInterval.Hours()),
+			"ttlHours":  int(s.cfg.CacheTTL.Hours()),
 		})
 		return
 	}
@@ -251,7 +257,7 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request, asin string
 	_, _ = w.Write(data)
 }
 
-// ---------- prefetch / nightly ----------
+// ---------- prefetch ----------
 
 func (s *Server) maybePrefetch(token, libraryID string) {
 	if !s.cfg.Prefetch || token == "" || libraryID == "" {
@@ -301,46 +307,3 @@ func (s *Server) maybePrefetch(token, libraryID string) {
 func nowUnix() int64 { return time.Now().Unix() }
 
 func logf(format string, args ...any) { log.Printf(format, args...) }
-
-// nightlyLoop warms every series once a day when an ABS API token is provided.
-func (s *Server) nightlyLoop() {
-	ticker := time.NewTicker(20 * time.Minute)
-	defer ticker.Stop()
-	for {
-		now := time.Now()
-		day := now.Format("2006-01-02")
-		if now.Hour() == s.cfg.RefreshHour && s.lastNightly != day {
-			s.lastNightly = day
-			s.warmAll(s.cfg.NightlyToken)
-		}
-		<-ticker.C
-	}
-}
-
-func (s *Server) warmAll(token string) {
-	libs, err := s.libraries(token)
-	if err != nil {
-		log.Printf("nightly: cannot list libraries: %v", err)
-		return
-	}
-	for _, lib := range libs {
-		if lib.MediaType != "book" {
-			continue
-		}
-		series, err := s.librarySeries(token, lib.ID)
-		if err != nil {
-			log.Printf("nightly: cannot list series in %s: %v", lib.Name, err)
-			continue
-		}
-		for _, sr := range series {
-			unlock := s.lockSeries(sr.ID)
-			_, err := s.refreshSeries(token, sr.ID)
-			unlock()
-			if err != nil {
-				log.Printf("nightly: %q failed: %v", sr.Name, err)
-			}
-			time.Sleep(400 * time.Millisecond)
-		}
-	}
-	log.Printf("nightly refresh finished (%d libraries)", len(libs))
-}

@@ -27,7 +27,10 @@ type Config struct {
 	Inject           bool
 	Prefetch         bool
 	PrefetchHours    int
-	NightlyToken     string
+	APIToken         string
+	Worker           bool
+	RefreshInterval  time.Duration
+	MaxRefreshPerRun int
 	RefreshHour      int
 	MaxPrefetch      int
 	RequestTimeout   time.Duration
@@ -98,19 +101,22 @@ func loadConfig() Config {
 	}
 
 	return Config{
-		Addr:           env("LISTEN_ADDR", ":80"),
-		Upstream:       u,
-		DataDir:        env("DATA_DIR", "/data"),
-		AudibleHost:    host,
-		CacheTTL:       time.Duration(envInt("CACHE_TTL_HOURS", 24)) * time.Hour,
-		Inject:         envBool("INJECT", true),
-		Prefetch:       envBool("PREFETCH", true),
-		PrefetchHours:  envInt("PREFETCH_MIN_INTERVAL_HOURS", 6),
-		NightlyToken:   env("ABS_API_TOKEN", ""),
-		RefreshHour:    envInt("REFRESH_HOUR", 3),
-		MaxPrefetch:    envInt("MAX_PREFETCH_PER_RUN", 60),
-		RequestTimeout: time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
-		LogRequests:    envBool("LOG_REQUESTS", false),
+		Addr:             env("LISTEN_ADDR", ":80"),
+		Upstream:         u,
+		DataDir:          env("DATA_DIR", "/data"),
+		AudibleHost:      host,
+		CacheTTL:         time.Duration(envInt("CACHE_TTL_HOURS", 24)) * time.Hour,
+		Inject:           envBool("INJECT", true),
+		Prefetch:         envBool("PREFETCH", true),
+		PrefetchHours:    envInt("PREFETCH_MIN_INTERVAL_HOURS", 6),
+		APIToken:         env("ABS_API_TOKEN", ""),
+		Worker:           envBool("WORKER", true),
+		RefreshInterval:  time.Duration(envInt("REFRESH_INTERVAL_HOURS", 12)) * time.Hour,
+		MaxRefreshPerRun: envInt("MAX_REFRESH_PER_RUN", 40),
+		RefreshHour:      envInt("REFRESH_HOUR", 3),
+		MaxPrefetch:      envInt("MAX_PREFETCH_PER_RUN", 60),
+		RequestTimeout:   time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
+		LogRequests:      envBool("LOG_REQUESTS", false),
 	}
 }
 
@@ -127,7 +133,7 @@ type Server struct {
 	seriesMu     sync.Map // seriesID -> *sync.Mutex
 	prefetchMu   sync.Mutex
 	lastPrefetch map[string]time.Time
-	lastNightly  string
+	worker       workerState
 }
 
 func (s *Server) lockSeries(id string) func() {
@@ -167,12 +173,12 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	if cfg.NightlyToken != "" {
-		go s.nightlyLoop()
+	if cfg.APIToken != "" && cfg.Worker {
+		s.startWorker()
 	}
 
-	log.Printf("abs-series-ext listening on %s -> %s (audible=%s, inject=%v, ttl=%s)",
-		cfg.Addr, cfg.Upstream, cfg.AudibleHost, cfg.Inject, cfg.CacheTTL)
+	log.Printf("abs-series-ext listening on %s -> %s (audible=%s, inject=%v, ttl=%s, worker=%v)",
+		cfg.Addr, cfg.Upstream, cfg.AudibleHost, cfg.Inject, cfg.CacheTTL, cfg.Worker && cfg.APIToken != "")
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}

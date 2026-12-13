@@ -20,7 +20,6 @@ Removing it puts you back exactly where you started.
 
 On a series page the greyed-out cards are **interleaved with your own books in
 volume order** — #1, #2, **#3**, **#4**, #5, … — not appended in a separate section:
-
 - **Not in library** — released volumes you do not own appear as dimmed cards with a
   dashed outline and a `Not in library` label
 - **Coming &lt;date&gt;** — announced/pre-order volumes appear (less dimmed) with the
@@ -127,6 +126,10 @@ recreate and leaves the extension running but unused.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ABS_UPSTREAM` | `http://audiobookshelf:80` | Where ABS actually listens |
+| `ABS_API_TOKEN` | *(unset)* | ABS API key. Enables the **background worker** (unattended syncing); without it the extension still works on demand when you browse |
+| `WORKER` | `true` | Run the background sync loop at all |
+| `REFRESH_INTERVAL_HOURS` | `12` | How often the worker looks for stale series |
+| `MAX_REFRESH_PER_RUN` | `40` | Cap on series re-checked per worker cycle (Audible is throttled ~0.7 s/request) |
 | `AUDIBLE_REGION` | `com` | Marketplace: `com`, `de`, `co.uk`, `ca`, `au`, `in`, `es`, `fr`, `it`. Must match the store you buy from — each marketplace has its own ASINs, so changing it needs `docker compose exec abs-series-ext rm -rf /data/series` (or wait for the TTL) to re-resolve |
 | `AUDIBLE_API_HOST` | *(unset)* | Override the host entirely |
 | `CACHE_TTL_HOURS` | `24` | How long a series result is considered fresh |
@@ -134,23 +137,32 @@ recreate and leaves the extension running but unused.
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
-| `ABS_API_TOKEN` | *(unset)* | Optional ABS API key → enables the nightly full refresh |
-| `REFRESH_HOUR` | `3` | Hour (0–23, container TZ) for the nightly refresh |
 | `DATA_DIR` | `/data` | Cache location |
 | `LISTEN_ADDR` | `:80` | Listen address |
 | `LOG_REQUESTS` | `false` | Verbose logging |
 
-### Optional nightly refresh
+### Background syncing
 
-Opening a series page already refreshes that series and warms the rest of the library
-in the background, so a normal day needs no configuration. If you also want a fixed
-nightly pass that runs without anyone browsing:
+With `ABS_API_TOKEN` set (ABS -> **Settings -> API Keys**), a worker keeps the database
+current without anyone opening a page: it discovers every series in every book library
+and re-checks whatever is older than `CACHE_TTL_HOURS`, `MAX_REFRESH_PER_RUN` series per
+cycle, every `REFRESH_INTERVAL_HOURS`. The token stays inside the container and is only
+used for read-only API calls.
 
-1. ABS → **Settings → API Keys** → create a key (admin)
-2. Put it in the compose file as `ABS_API_TOKEN`
+Without a token nothing breaks: the extension still refreshes the series you actually
+open (the pre-worker behaviour) and serves everything already stored.
 
-The key stays inside this container; it is only used for read-only API calls.
+### Data
 
+Everything the extension knows lives in SQLite at `/data/absx.db`:
+
+| Table | Contents |
+|---|---|
+| `series` | one row per series: name, author, status, timestamps, serialised payload |
+| `volumes` | one row per missing/upcoming volume: ASIN, sequence, title, release date, narrators, cover URL, `first_seen` / `last_seen` (the basis for notifications) |
+
+Covers are JPEGs in `/data/covers`; the JSON files from older versions are imported once
+(when the database is empty) and then ignored. Nothing is written to Audiobookshelf.
 ## Turning it off / reverting
 
 | Goal | Do this |

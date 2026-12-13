@@ -1,107 +1,53 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 )
 
-// Store keeps per-series results and downloaded covers on disk so restarts and
-// Audible outages never empty the UI.
+// Store keeps per-series results (SQLite, one source of truth) and downloaded
+// covers on disk, with a small hot cache in front so page views never wait on IO.
 type Store struct {
 	dir string
+	db  *DB
 
 	mu       sync.RWMutex
 	payloads map[string]*Payload
-	imageURL map[string]string // ASIN -> remote cover URL
+	imageURL map[string]string // ASIN -> remote cover URL cache
 }
 
 func NewStore(dataDir string) (*Store, error) {
+	db, err := OpenDB(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{
 		dir:      dataDir,
+		db:       db,
 		payloads: map[string]*Payload{},
 		imageURL: map[string]string{},
 	}
-	for _, d := range []string{s.seriesDir(), s.coversDir()} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return nil, err
+	if err := os.MkdirAll(s.coversDir(), 0o755); err != nil {
+		return nil, err
+	}
+	// One-time import of the pre-SQLite cache: only when the database is empty,
+	// otherwise a restart would push stale JSON back over fresher rows.
+	if series, _ := db.Stats(); series == 0 {
+		if n := db.ImportJSONDir(filepath.Join(dataDir, "series")); n > 0 {
+			logf("imported %d cached series from JSON into the database", n)
 		}
 	}
-	if !s.loadIndex() {
-		s.rebuildIndex()
-	}
+	series, volumes := db.Stats()
+	logf("database %s ready (%d series, %d volumes)", db.path, series, volumes)
 	return s, nil
 }
 
-func (s *Store) indexPath() string { return filepath.Join(s.dir, "asin-index.json") }
+// DB exposes the database for the worker and handlers.
+func (s *Store) DB() *DB { return s.db }
 
-func (s *Store) loadIndex() bool {
-	data, err := os.ReadFile(s.indexPath())
-	if err != nil {
-		return false
-	}
-	var m map[string]string
-	if json.Unmarshal(data, &m) != nil {
-		return false
-	}
-	s.mu.Lock()
-	for k, v := range m {
-		if k != "" && v != "" {
-			s.imageURL[k] = v
-		}
-	}
-	s.mu.Unlock()
-	return len(m) > 0
-}
-
-// rebuildIndex re-reads cached payloads so upgrades keep their cover URLs.
-func (s *Store) rebuildIndex() {
-	files, _ := filepath.Glob(filepath.Join(s.seriesDir(), "*.json"))
-	count := 0
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		var p Payload
-		if json.Unmarshal(data, &p) != nil {
-			continue
-		}
-		s.indexAsins(&p)
-		count++
-	}
-	if count > 0 {
-		s.persistIndex()
-		logf("cover index rebuilt from %d cached series", count)
-	}
-}
-
-func (s *Store) persistIndex() {
-	s.mu.RLock()
-	m := make(map[string]string, len(s.imageURL))
-	for k, v := range s.imageURL {
-		m[k] = v
-	}
-	s.mu.RUnlock()
-	data, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	tmp := s.indexPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, s.indexPath())
-}
-
-func (s *Store) seriesDir() string { return filepath.Join(s.dir, "series") }
 func (s *Store) coversDir() string { return filepath.Join(s.dir, "covers") }
-
-func (s *Store) path(seriesID string) string {
-	return filepath.Join(s.seriesDir(), strings.ReplaceAll(seriesID, string(os.PathSeparator), "_")+".json")
-}
 
 func (s *Store) Get(seriesID string) *Payload {
 	s.mu.RLock()
@@ -111,20 +57,15 @@ func (s *Store) Get(seriesID string) *Payload {
 		return p
 	}
 
-	data, err := os.ReadFile(s.path(seriesID))
-	if err != nil {
+	loaded, err := s.db.GetPayload(seriesID)
+	if err != nil || loaded == nil {
 		return nil
 	}
-	var loaded Payload
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		return nil
-	}
-	s.indexAsins(&loaded)
+	s.indexAsins(loaded)
 	s.mu.Lock()
-	s.payloads[seriesID] = &loaded
+	s.payloads[seriesID] = loaded
 	s.mu.Unlock()
-	s.persistIndex()
-	return &loaded
+	return loaded
 }
 
 func (s *Store) Put(p *Payload) {
@@ -135,8 +76,9 @@ func (s *Store) Put(p *Payload) {
 	s.mu.Lock()
 	s.payloads[p.SeriesID] = p
 	s.mu.Unlock()
-	s.persist(p)
-	s.persistIndex()
+	if err := s.db.PutPayload(p); err != nil {
+		logf("cannot store series %s: %v", p.SeriesID, err)
+	}
 }
 
 func (s *Store) indexAsins(p *Payload) {
@@ -151,23 +93,11 @@ func (s *Store) indexAsins(p *Payload) {
 	}
 }
 
-func (s *Store) persist(p *Payload) {
-	data, err := json.Marshal(p)
-	if err != nil {
-		return
-	}
-	tmp := s.path(p.SeriesID) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, s.path(p.SeriesID))
-}
-
 // cacheVersion is bumped whenever the payload shape changes in a way that
-// makes older cached files unusable (e.g. a new field the UI needs).
+// makes older cached results unusable (e.g. a new field the UI needs).
 const cacheVersion = 3
 
-// Fresh reports whether a cached payload is younger than ttl.
+// Fresh reports whether a stored payload is younger than ttl.
 func Fresh(p *Payload, ttl int64) bool {
 	if p == nil || p.FetchedAt == 0 || p.Version != cacheVersion {
 		return false
@@ -180,11 +110,20 @@ func (s *Store) ImageURL(asin string) (string, bool) {
 	s.mu.RLock()
 	u, ok := s.imageURL[asin]
 	s.mu.RUnlock()
-	return u, ok
+	if ok && u != "" {
+		return u, true
+	}
+	if u, ok := s.db.ImageURL(asin); ok {
+		s.mu.Lock()
+		s.imageURL[asin] = u
+		s.mu.Unlock()
+		return u, true
+	}
+	return "", false
 }
 
 func (s *Store) coverPath(asin string) string {
-	return filepath.Join(s.coversDir(), asin+".jpg")
+	return filepath.Join(s.coversDir(), strings.ReplaceAll(asin, string(os.PathSeparator), "_")+".jpg")
 }
 
 func (s *Store) ReadCover(asin string) ([]byte, bool) {
