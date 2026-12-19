@@ -38,7 +38,7 @@ itself:
 - English editions only; omnibus/box-sets and other-language editions are filtered out
 - Series where you own every volume are **left completely untouched** — the grid is only
   re-laid out when there is something to interleave
-- A small `↻ Refresh from Audible` link under the grid re-checks the series
+- Series are re-checked by the background worker (or on demand when you open them); there is no extra button in the UI
 - Results are cached per series (default 24 h) and the rest of the library is warmed in
   the background after anyone opens one series
 
@@ -138,7 +138,7 @@ changes, so ABS keeps updating normally.
    sudo docker exec abs-series-ext wget -qO- http://127.0.0.1:80/series-ext/api/health
    ```
 
-4. Open any series page through your usual URL and press **↻ Refresh from Audible**.
+4. Open any series page through your usual URL - the gaps appear on their own (opening a series re-checks it if the stored data is older than `CACHE_TTL_HOURS`).
 5. Notifications are optional and additive — add the `ntfy` service, create the two
    tokens, add the `ntfy.example.com` public hostname to the existing tunnel, and put
    `ABS_API_TOKEN`, `NTFY_TOPIC`, `NTFY_TOKEN`, `NTFY_BASE_URL`, `NTFY_BEHIND_PROXY` in
@@ -376,9 +376,13 @@ bookshelf's virtualiser.
   hotlinking to Amazon from the browser). `/item/absx-<ASIN>` redirects to Audible, so
   middle-click and "open in new tab" work too.
 * `app.js` is decoration only: dimming, the `Not in library` / `Coming <date>` tag, the
-  `Audible ↗` hint and the refresh button.
+  `Audible ↗` hint.
 * The series header counts the volumes shown (yours + the gaps), because ABS derives that
   counter from the merged list.
+* One guard is not decoration: ABS positions cards from the width it measured for one card.
+  If that measurement is missed (resize/theme rebuild race on a narrow window) it measures
+  0 and stacks every card in a single shelf, a few pixels apart. `app.js` spots the stacked
+  cards and asks ABS to measure and rebuild once, so the grid heals itself.
 
 Audible's catalogue API is unofficial but has been stable for years. Requests are spaced
 out (~0.7 s) and cached for 24 h.
@@ -417,8 +421,9 @@ rebuilt automatically after an upgrade.
 | Cards piled up / overlapping | Fixed in 1.1: the grid is only re-laid out when there is a gap to show, and never before ABS has sized its cards. Update the image, then hard-reload once |
 | Covers are blank | Outbound access to `m.media-amazon.com`; see container logs |
 | `401` in the browser console | The ABS access token changed mid-request — the script retries; a hard reload fixes the rest |
-| Wrong books listed | Increase `CACHE_TTL_HOURS`? No — press **Refresh**, or set `CACHE_TTL_HOURS` lower; wrong *series* matches are a matching bug, please report |
+| Wrong books listed | Set `CACHE_TTL_HOURS` lower, or `curl -X POST -H "Authorization: Bearer <token>" <abs>/series-ext/api/series/<id>/refresh` (internal, no UI button); wrong *series* matches are a matching bug, please report |
 | Page scrolls back to the top on its own | Fixed in 1.1; make sure you run the current image. Append `?absx-debug=1` to a series URL and watch the console for `[absx] layout …` / `[absx] reclaim scroll …` lines to see what is happening |
+| Cards stacked on top of each other (narrow window / after a resize) | ABS measured a card as 0 px wide and piled every card into one shelf. Since 2.3 the injected script detects that and asks ABS to re-measure and rebuild once; if you still see it, hard-reload (older image) |
 | No notifications, `invested` is `0` everywhere | Rows written by an older build keep `0` for the new `invested`/`max_progress` columns until each series is re-checked, and the worker skips series younger than `CACHE_TTL_HOURS`. Do one forced pass: `CACHE_TTL_HOURS: "0"` + `MAX_REFRESH_PER_RUN: "100"`, restart, wait for `worker cycle finished`, then set both back |
 | Notifications queued but never sent | `NTFY_URL`/`NTFY_TOPIC`/`NTFY_TOKEN` must all be set — with any of them empty the queue just grows. Check `docker logs` for `push failed …`, and that `NOTIFY` is `true` |
 | Silence although a volume was added | The series has no listening progress for `NOTIFY_USER` (default: the API token's owner) above `NOTIFY_MIN_PROGRESS`; the first scan of a series only records a baseline |

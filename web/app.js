@@ -17,7 +17,6 @@
   var BASE = new URL('.', (script && script.src) || location.href); // .../series-ext/
   var STYLE_ID = 'abs-series-ext-style';
   var GAP_PREFIX = 'absx-';
-  var FOOT_ID = 'absx-refresh';
 
   var DEBUG = /(\?|&)absx-debug=1/.test(location.search);
   function dbg() {
@@ -91,12 +90,7 @@
       '  font-size:11px;line-height:19px;padding:0 6px;border-radius:6px;background:rgba(0,0,0,.9);',
       '  color:#fff;opacity:0;transition:opacity .12s;pointer-events:none;z-index:3}',
       '.absx-gap:hover [id^="cover-area"]::before{opacity:1}',
-      '.absx-gap{cursor:pointer}',
-      /* refresh button, bottom-left like the cover-size widget on the right */
-      '#' + FOOT_ID + '{position:fixed;left:16px;bottom:16px;z-index:40;background:none;border:0;',
-      '  color:inherit;opacity:.45;font:inherit;font-size:11px;cursor:pointer;padding:2px 4px;border-radius:6px}',
-      '#' + FOOT_ID + ':hover{opacity:.9}',
-      '#' + FOOT_ID + '[disabled]{cursor:progress;opacity:.25}'
+      '.absx-gap{cursor:pointer}'
     ].join('');
     var st = document.createElement('style');
     st.id = STYLE_ID;
@@ -191,47 +185,46 @@
       .catch(function () { return null; });
   }
 
-  function setNote(text) {
-    var btn = document.getElementById(FOOT_ID);
-    if (btn) btn.title = text;
-  }
+  // ---- grid guard -------------------------------------------------------
 
-  // ---- refresh button ---------------------------------------------------
+  // ABS positions the cards from the width it measured for a card. When that
+  // measurement is missed (page load / resize / theme rebuild race on a narrow
+  // window) it measures 0, computes "20 cards per shelf" and stacks every card
+  // in one shelf a few pixels apart instead of in a grid. Detect that and ask
+  // ABS to measure again and rebuild the shelf once.
+  var lastGridFix = 0;
 
-  function ensureFooter() {
-    if (document.getElementById(FOOT_ID)) return;
-    var btn = document.createElement('button');
-    btn.id = FOOT_ID;
-    btn.type = 'button';
-    btn.textContent = '\u21bb Refresh from Audible';
-    btn.title = 'Re-check this series on Audible';
-    btn.addEventListener('click', function () {
-      var r = route();
-      if (!r || btn.disabled) return;
-      btn.disabled = true;
-      fetch(api('api/series/' + encodeURIComponent(r.seriesId) + '/refresh'), {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token() },
-        credentials: 'omit'
-      })
-        .then(function (resp) {
-          if (!resp.ok) throw new Error('http ' + resp.status);
-          return resp.json();
-        })
-        .then(function (data) {
-          books = {};
-          (data.missing || []).forEach(function (b) { books[b.asin] = b; });
-          (data.upcoming || []).forEach(function (b) { b.upcoming = true; books[b.asin] = b; });
-          decorate();
-          setNote('Checked just now');
-          location.reload();
-        })
-        .catch(function (e) {
-          setNote('Refresh failed: ' + e.message);
-        })
-        .then(function () { btn.disabled = false; });
-    });
-    (document.body || document.documentElement).appendChild(btn);
+  function fixGrid() {
+    var shelf = document.getElementById('bookshelf');
+    if (!shelf) return;
+    var vm = shelf.__vue__;
+    if (!vm || typeof vm.setCardSize !== 'function' || typeof vm.executeRebuild !== 'function') return;
+
+    var cardW = typeof vm.cardWidth === 'number' ? vm.cardWidth : 0;
+    var eps = typeof vm.entitiesPerShelf === 'number' ? vm.entitiesPerShelf : 0;
+    // cheap pre-check so this stays free on a healthy page
+    var suspicious = cardW < 40 || (cardW > 0 && eps > 0 && eps * cardW > shelf.clientWidth * 2);
+    if (!suspicious) return;
+
+    var cards = shelf.querySelectorAll('[id^="book-card-"]');
+    if (cards.length < 2) return;
+    var first = cards[0].getBoundingClientRect();
+    if (first.width < 40) return; // not laid out yet
+    var stacked = false;
+    for (var i = 1; i < cards.length; i++) {
+      var b = cards[i].getBoundingClientRect();
+      if (Math.abs(b.top - first.top) < 8 && Math.abs(b.left - first.left) < 40) {
+        stacked = true;
+        break;
+      }
+    }
+    if (!stacked) return;
+    if (Date.now() - lastGridFix < 4000) return;
+    lastGridFix = Date.now();
+    dbg('cards are stacked (measured width ' + cardW + '), re-measuring');
+    Promise.resolve(vm.setCardSize())
+      .then(function () { vm.executeRebuild(); })
+      .catch(function () {});
   }
 
   // ---- clicks -----------------------------------------------------------
@@ -264,8 +257,8 @@
 
   function sync() {
     installStyle();
-    ensureFooter();
     probeRegion();
+    fixGrid();
 
     var r = route();
     if (!r) {
@@ -311,8 +304,12 @@
   setInterval(function () {
     if (document.hidden) return;
     var r = route();
-    if (r && (r.seriesId !== currentSeries || !document.querySelector('.absx-gap'))) schedule();
+    if (!r) return;
+    fixGrid();
+    if (r.seriesId !== currentSeries || !document.querySelector('.absx-gap')) schedule();
   }, 1500);
+
+  window.addEventListener('resize', function () { setTimeout(fixGrid, 400); });
 
   schedule();
 })();
