@@ -187,7 +187,7 @@ recreate and leaves the extension running but unused.
 | `ABS_PUBLIC_URL` | *(unset)* | Public base URL of Audiobookshelf incl. base path, e.g. `https://abs.example/audiobookshelf`. Adds an "Audiobookshelf" button next to "Audible" that opens the series page |
 | `NOTIFY_ICON_URL` | *(unset)* | Optional PNG/JPEG shown as the notification's large icon (the cover already goes in `attach`) |
 | `NOTIFY_AUDIBLE_LINK` | `direct` | `direct` links straight to `audible.<tld>/pd/<ASIN>`; `ext` links to `<ABS_PUBLIC_URL>/series-ext/go/<ASIN>`, which redirects there. Use `ext` when tapping opens the Audible **app** and it claims the title is "not available in your country" — the app resolves ASINs against the device's store, while a browser follows the redirect to the right marketplace. Requires `ABS_PUBLIC_URL` |
-| `MCP_TOKEN` | *(unset)* | Bearer token for the built-in MCP endpoint at `/series-ext/mcp`. Unset = the endpoint is disabled (404) |
+| `MCP_TOKEN` | *(unset)* | Bearer token for the built-in MCP endpoint at `/series-ext/mcp`. Unset = the endpoint is disabled (404). It can be the same value as the `abs-mcp` bearer token: `MCP_TOKEN: ${ABS_AUTH_TOKEN}` in compose |
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
@@ -328,7 +328,7 @@ library - the gap data Audiobookshelf itself does not have.
 | | |
 |---|---|
 | Endpoint | `https://<abs-host><base-path>/series-ext/mcp`, or `https://<mcp-host>/mcp` when a hostname points straight at this container |
-| Auth | `Authorization: Bearer <MCP_TOKEN>`; an unset `MCP_TOKEN` disables the endpoint (404) |
+| Auth | `Authorization: Bearer <MCP_TOKEN>`; an unset `MCP_TOKEN` disables the endpoint (404). Reusing the `abs-mcp` token is fine: `MCP_TOKEN: ${ABS_AUTH_TOKEN}` |
 | Transport | Streamable HTTP, JSON-RPC 2.0. `initialize` returns `Mcp-Session-Id`; send that header on every later request. Notifications get `202`, `GET` is `405` (no SSE stream), `DELETE` ends the session |
 | Health | `/series-ext/api/health` shows `"mcp": true` when enabled |
 
