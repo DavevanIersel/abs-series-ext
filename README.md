@@ -187,6 +187,7 @@ recreate and leaves the extension running but unused.
 | `ABS_PUBLIC_URL` | *(unset)* | Public base URL of Audiobookshelf incl. base path, e.g. `https://abs.example/audiobookshelf`. Adds an "Audiobookshelf" button next to "Audible" that opens the series page |
 | `NOTIFY_ICON_URL` | *(unset)* | Optional PNG/JPEG shown as the notification's large icon (the cover already goes in `attach`) |
 | `NOTIFY_AUDIBLE_LINK` | `direct` | `direct` links straight to `audible.<tld>/pd/<ASIN>`; `ext` links to `<ABS_PUBLIC_URL>/series-ext/go/<ASIN>`, which redirects there. Use `ext` when tapping opens the Audible **app** and it claims the title is "not available in your country" — the app resolves ASINs against the device's store, while a browser follows the redirect to the right marketplace. Requires `ABS_PUBLIC_URL` |
+| `MCP_TOKEN` | *(unset)* | Bearer token for the built-in MCP endpoint at `/series-ext/mcp`. Unset = the endpoint is disabled (404) |
 | `PREFETCH` | `true` | Warm the rest of the library after a series is opened |
 | `PREFETCH_MIN_INTERVAL_HOURS` | `6` | Don't re-walk a library more often than this |
 | `MAX_PREFETCH_PER_RUN` | `60` | Cap on series warmed per run |
@@ -318,6 +319,79 @@ notification opens the Audible page for that volume.
 Revert notifications without touching anything else: set `NOTIFY: "false"` (or drop the
 `NOTIFY_*`/`NTFY_*` vars) and `docker compose up -d abs-series-ext`. Removing the `ntfy`
 service afterwards is safe — nothing else references it.
+### MCP server
+
+The same container also serves an **MCP** (Model Context Protocol) endpoint over
+Streamable HTTP, so an AI client can ask which Audible volumes exist for the series in the
+library - the gap data Audiobookshelf itself does not have.
+
+| | |
+|---|---|
+| Endpoint | `https://<abs-host><base-path>/series-ext/mcp`, or `https://<mcp-host>/mcp` when a hostname points straight at this container |
+| Auth | `Authorization: Bearer <MCP_TOKEN>`; an unset `MCP_TOKEN` disables the endpoint (404) |
+| Transport | Streamable HTTP, JSON-RPC 2.0. `initialize` returns `Mcp-Session-Id`; send that header on every later request. Notifications get `202`, `GET` is `405` (no SSE stream), `DELETE` ends the session |
+| Health | `/series-ext/api/health` shows `"mcp": true` when enabled |
+
+Tools (all read-only except `refresh_series`, which re-checks Audible):
+
+| Tool | What it answers |
+|---|---|
+| `series_list` (`query?`, `limit?`) | every series with owned / missing / upcoming counts |
+| `series_gaps` (`series`) | one series in full: owned, missing (release date, runtime, narrators, ASIN, Audible link), upcoming |
+| `upcoming_volumes` (`days?`, `limit?`) | announced volumes across all series, soonest first, with days until release |
+| `missing_volumes` (`query?`, `limit?`) | everything that exists on Audible but is not in the library |
+| `recent_notifications` (`limit?`) | what the notification worker has pushed |
+| `refresh_series` (`series`) | re-check one series against Audible now, then return its gaps |
+| `extension_status` | version, index size, worker last run |
+
+`series` accepts a series name (case-insensitive, partial when unique) or the
+Audiobookshelf series id.
+
+Quick check (`initialize`, `tools/list`, `tools/call`):
+
+```bash
+T=<MCP_TOKEN>; U=https://<abs-host><base-path>/series-ext/mcp
+curl -si -X POST "$U" -H "Authorization: Bearer $T" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+SID=<Mcp-Session-Id from the response>
+curl -s -X POST "$U" -H "Authorization: Bearer $T" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H "Mcp-Session-Id: $SID" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"series_gaps","arguments":{"series":"Chaos Seeds"}}}'
+```
+
+**Exposing it on the NAS.** Two options, both over the tunnel that is already in the stack:
+
+* *No dashboard change*: the URL above (`.../series-ext/mcp` on the Audiobookshelf hostname)
+  already reaches the extension. That hostname is publicly reachable, so `MCP_TOKEN` is the
+  only guard; use a long random value.
+* *Recommended, same shape as `abs-mcp`*: add a tunnel **Public Hostname** (for example
+  `absmcp-ext.your-zone`) with service `http://abs-series-ext:80`, put a Cloudflare
+  **Access** application in front of it with a **Service Auth** policy (service token), and
+  set `MCP_TOKEN` in `.env`. The client then sends `CF-Access-Client-Id`,
+  `CF-Access-Client-Secret` and `Authorization: Bearer <MCP_TOKEN>`; the root README section
+  *Read-only MCP server (abs-mcp)* walks through the same steps.
+
+VS Code (`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "abs-series-ext": {
+      "type": "http",
+      "url": "https://absmcp-ext.<your-zone>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SERIES_EXT_MCP_TOKEN}",
+        "CF-Access-Client-Id": "${CF_ACCESS_CLIENT_ID}",
+        "CF-Access-Client-Secret": "${CF_ACCESS_CLIENT_SECRET}"
+      },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
 ### Data
 
 Everything the extension knows lives in SQLite at `/data/absx.db`:

@@ -91,6 +91,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// extVersion is reported by /api/health and by the MCP server info.
+const extVersion = "2.5"
+
 func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) {
 	switch {
 	case tail == "app.js":
@@ -99,13 +102,18 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 		_, _ = w.Write(s.appJS)
 		return
 
+	case tail == "mcp" || tail == "mcp/":
+		s.handleMCP(w, r)
+		return
+
 	case tail == "api/health":
 		series, volumes := s.store.DB().Stats()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"inject":    s.cfg.Inject,
 			"region":    s.cfg.AudibleHost,
-			"version":   "2.4",
+			"version":   extVersion,
+			"mcp":       s.cfg.MCPToken != "",
 			"series":    series,
 			"volumes":   volumes,
 			"worker":    s.worker.snapshot(),

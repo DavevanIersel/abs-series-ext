@@ -275,6 +275,61 @@ func (d *DB) KnownSeries() ([]string, error) {
 	return out, rows.Err()
 }
 
+// SeriesRow is the compact series view the MCP tools work from.
+type SeriesRow struct {
+	ID        string
+	LibraryID string
+	Name      string
+	Author    string
+	Status    string
+	FetchedAt int64
+	CheckedAt int64
+	Invested  bool
+	Progress  float64
+}
+
+// SeriesRows returns every series ordered by name.
+func (d *DB) SeriesRows() ([]SeriesRow, error) {
+	rows, err := d.sql.Query(`SELECT id, library_id, name, author, status, fetched_at, checked_at, invested, max_progress FROM series ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SeriesRow
+	for rows.Next() {
+		var r SeriesRow
+		var invested int
+		if err := rows.Scan(&r.ID, &r.LibraryID, &r.Name, &r.Author, &r.Status, &r.FetchedAt, &r.CheckedAt, &invested, &r.Progress); err != nil {
+			continue
+		}
+		r.Invested = invested != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AllPayloads returns every stored series result (with its owned/missing/upcoming lists).
+func (d *DB) AllPayloads() ([]*Payload, error) {
+	rows, err := d.sql.Query(`SELECT payload FROM series WHERE payload <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Payload
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			continue
+		}
+		var p Payload
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			continue
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
 // Stats returns row counts for the health endpoint.
 func (d *DB) Stats() (series, volumes int) {
 	_ = d.sql.QueryRow(`SELECT COUNT(*) FROM series`).Scan(&series)
@@ -419,11 +474,35 @@ type Notification struct {
 	SeqLabel    string
 	ReleaseDate string
 	Detail      string
+	SentAt      int64
 	// Joined from volumes / series for message composition.
 	LibraryID  string
 	ImageURL   string
 	RuntimeMin int
 	Narrators  string
+}
+
+// RecentNotifications returns the latest delivered notifications, newest first.
+func (d *DB) RecentNotifications(limit int) []Notification {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := d.sql.Query(`
+		SELECT series_name, title, kind, seq_label, release_date, detail, sent_at
+		FROM notifications WHERE sent_at > 0 ORDER BY sent_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		var n Notification
+		if err := rows.Scan(&n.SeriesName, &n.Title, &n.Kind, &n.SeqLabel, &n.ReleaseDate, &n.Detail, &n.SentAt); err != nil {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // PendingNotifications returns unsent notifications, oldest first, with the

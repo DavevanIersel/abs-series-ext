@@ -42,6 +42,7 @@ type Config struct {
 	AbsPublicURL     string
 	NotifyIconURL    string
 	AudibleLinkMode  string
+	MCPToken         string
 	RefreshHour      int
 	MaxPrefetch      int
 	RequestTimeout   time.Duration
@@ -147,6 +148,7 @@ func loadConfig() Config {
 		AbsPublicURL:     strings.TrimRight(env("ABS_PUBLIC_URL", ""), "/"),
 		NotifyIconURL:    env("NOTIFY_ICON_URL", ""),
 		AudibleLinkMode:  strings.ToLower(env("NOTIFY_AUDIBLE_LINK", "direct")),
+		MCPToken:         env("MCP_TOKEN", ""),
 		RefreshHour:      envInt("REFRESH_HOUR", 3),
 		MaxPrefetch:      envInt("MAX_PREFETCH_PER_RUN", 60),
 		RequestTimeout:   time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 20)) * time.Second,
@@ -172,6 +174,7 @@ type Server struct {
 	ownedCache    map[string]ownedSet
 	progressMu    sync.Mutex
 	progressCache progressCacheEntry
+	mcp           *mcpSessions
 	worker        workerState
 }
 
@@ -210,6 +213,7 @@ func main() {
 		tokens:       newTokenCache(),
 		appJS:        appJS,
 		lastPrefetch: map[string]time.Time{},
+		mcp:          newMCPSessions(),
 	}
 	s.proxy = s.newProxy()
 
@@ -224,8 +228,8 @@ func main() {
 		s.startWorker()
 	}
 
-	log.Printf("abs-series-ext listening on %s -> %s (audible=%s, inject=%v, ttl=%s, worker=%v)",
-		cfg.Addr, cfg.Upstream, cfg.AudibleHost, cfg.Inject, cfg.CacheTTL, cfg.Worker && cfg.APIToken != "")
+	log.Printf("abs-series-ext listening on %s -> %s (audible=%s, inject=%v, ttl=%s, worker=%v, mcp=%v)",
+		cfg.Addr, cfg.Upstream, cfg.AudibleHost, cfg.Inject, cfg.CacheTTL, cfg.Worker && cfg.APIToken != "", cfg.MCPToken != "")
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
@@ -236,6 +240,12 @@ func main() {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tail, ok := s.extTail(r.URL.Path); ok {
 		s.handleExt(w, r, tail)
+		return
+	}
+	// A dedicated MCP hostname points straight at this container, so "/mcp" works
+	// without the /series-ext/ prefix too.
+	if r.URL.Path == "/mcp" {
+		s.handleMCP(w, r)
 		return
 	}
 	if id, ok := gapIDFromPath(r.URL.Path); ok {
