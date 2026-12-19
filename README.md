@@ -370,6 +370,12 @@ bookshelf's virtualiser.
 
 * A series with nothing to add gets a **byte-identical** response: the extension is
   invisible there.
+* The stored result for a series that is missing, unmatched or older than
+  `CACHE_TTL_HOURS` is re-checked on the spot before the page is answered, so a series page
+  never loses a gap to a stale or failed refresh.
+* A lookup that comes back partial (or not at all) cannot remove a volume an earlier check
+  already found — unless its sequence is owned now.
+* `Cache-Control: no-store` and `X-Series-Ext: merged` are set on merged responses.
 * Owned items are read from ABS once per page (briefly cached) and the merged list is
   sliced for whatever `page`/`limit` ABS asked for, so paging stays consistent.
 * Covers come from `/api/items/absx-<ASIN>/cover`, served from the local cache (no
@@ -424,6 +430,7 @@ rebuilt automatically after an upgrade.
 | Wrong books listed | Set `CACHE_TTL_HOURS` lower, or `curl -X POST -H "Authorization: Bearer <token>" <abs>/series-ext/api/series/<id>/refresh` (internal, no UI button); wrong *series* matches are a matching bug, please report |
 | Page scrolls back to the top on its own | Fixed in 1.1; make sure you run the current image. Append `?absx-debug=1` to a series URL and watch the console for `[absx] layout …` / `[absx] reclaim scroll …` lines to see what is happening |
 | Cards stacked on top of each other (narrow window / after a resize) | ABS measured a card as 0 px wide and piled every card into one shelf. Since 2.3 the injected script detects that and asks ABS to re-measure and rebuild once; if you still see it, hard-reload (older image) |
+| A gap card is missing that Audible clearly has | Since 2.4 the merged page re-checks a series whose stored result is missing, unmatched or older than `CACHE_TTL_HOURS`, and a partial Audible answer can no longer drop a volume an earlier check found. Check the response header `X-Series-Ext: merged` in DevTools; without it the merge did not run for that request (look at the extension log) |
 | No notifications, `invested` is `0` everywhere | Rows written by an older build keep `0` for the new `invested`/`max_progress` columns until each series is re-checked, and the worker skips series younger than `CACHE_TTL_HOURS`. Do one forced pass: `CACHE_TTL_HOURS: "0"` + `MAX_REFRESH_PER_RUN: "100"`, restart, wait for `worker cycle finished`, then set both back |
 | Notifications queued but never sent | `NTFY_URL`/`NTFY_TOPIC`/`NTFY_TOKEN` must all be set — with any of them empty the queue just grows. Check `docker logs` for `push failed …`, and that `NOTIFY` is `true` |
 | Silence although a volume was added | The series has no listening progress for `NOTIFY_USER` (default: the API token's owner) above `NOTIFY_MIN_PROGRESS`; the first scan of a series only records a baseline |

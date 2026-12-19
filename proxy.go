@@ -82,6 +82,7 @@ func (s *Server) tryMergeItems(resp *http.Response) (bool, error) {
 		resp.ContentLength = int64(len(b))
 		resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
 		resp.Header.Del("ETag")
+		resp.Header.Del("Last-Modified")
 	}
 
 	libraryID := ""
@@ -95,6 +96,9 @@ func (s *Server) tryMergeItems(resp *http.Response) (bool, error) {
 		return false, nil
 	}
 	restore(merged)
+	// Never let a browser or intermediary hand out an old merged page.
+	resp.Header.Set("Cache-Control", "no-store")
+	resp.Header.Set("X-Series-Ext", "merged")
 	return true, nil
 }
 

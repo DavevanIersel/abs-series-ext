@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/url"
 	"sort"
 	"strconv"
@@ -56,6 +57,9 @@ func looksLikeID(s string) bool {
 // offsets once gap volumes are inserted.
 func (s *Server) mergeSeriesItems(libraryID, seriesID, token string, query url.Values, body []byte) []byte {
 	p := s.store.Get(seriesID)
+	if !s.payloadUsable(p) {
+		p = s.refreshForMerge(token, seriesID)
+	}
 	if p == nil || (len(p.Missing) == 0 && len(p.Upcoming) == 0) {
 		return nil
 	}
@@ -151,6 +155,28 @@ func (s *Server) mergeSeriesItems(libraryID, seriesID, token string, query url.V
 		return nil
 	}
 	return merged
+}
+
+// payloadUsable reports whether a stored payload can be merged as it is: a
+// successful match that is younger than the cache TTL. Anything else (missing,
+// unmatched, stale) is refreshed before the page is answered so a series page
+// never silently loses its gaps.
+func (s *Server) payloadUsable(p *Payload) bool {
+	return p != nil && p.Status == "ok" && Fresh(p, int64(s.cfg.CacheTTL.Seconds()))
+}
+
+// refreshForMerge re-checks a series while its items page is being served. On
+// any failure it falls back to whatever is stored (stale gaps beat no gaps).
+func (s *Server) refreshForMerge(token, seriesID string) *Payload {
+	unlock := s.lockSeries(seriesID)
+	defer unlock()
+	if cur := s.store.Get(seriesID); s.payloadUsable(cur) {
+		return cur
+	}
+	if _, err := s.refreshSeries(token, seriesID); err != nil {
+		log.Printf("merge: refresh of series %s failed: %v", seriesID, err)
+	}
+	return s.store.Get(seriesID)
 }
 
 // ownedItems returns every library item in a series, cached for a few seconds so

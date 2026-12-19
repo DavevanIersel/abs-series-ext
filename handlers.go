@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +105,7 @@ func (s *Server) handleExt(w http.ResponseWriter, r *http.Request, tail string) 
 			"ok":        true,
 			"inject":    s.cfg.Inject,
 			"region":    s.cfg.AudibleHost,
-			"version":   "2.3",
+			"version":   "2.4",
 			"series":    series,
 			"volumes":   volumes,
 			"worker":    s.worker.snapshot(),
@@ -218,11 +219,80 @@ func (s *Server) refreshSeries(token, seriesID string) (*Payload, error) {
 		return nil, lookupErr
 	}
 
-	p := buildPayload(seriesID, meta.Name, meta.LibraryID, owned, products, time.Now())
+	p := preserveGaps(s.store.Get(seriesID), buildPayload(seriesID, meta.Name, meta.LibraryID, owned, products, time.Now()))
 	s.store.Put(p)
 	s.updateInvestment(token, seriesID, items)
 	s.enqueueDiffs(p, prev, hadHistory)
 	return p, nil
+}
+
+// preserveGaps keeps the volumes a previous check already found when the fresh
+// lookup comes back without them. Audible occasionally answers with a partial
+// product list (or nothing usable at all) and a gap must not vanish because of
+// that. A volume whose sequence is owned now is still dropped.
+func preserveGaps(prev, next *Payload) *Payload {
+	if next == nil {
+		return prev
+	}
+	if prev == nil || len(prev.Missing)+len(prev.Upcoming) == 0 {
+		return next
+	}
+	if next.Status != "ok" {
+		kept := *prev
+		kept.FetchedAt = next.FetchedAt
+		return &kept
+	}
+
+	have := map[string]bool{}
+	for _, b := range next.Missing {
+		have[b.ASIN] = true
+	}
+	for _, b := range next.Upcoming {
+		have[b.ASIN] = true
+	}
+	ownedSeq := map[float64]bool{}
+	for _, ob := range next.Owned {
+		if f, ok := sequenceFloat(ob.Sequence); ok {
+			ownedSeq[f] = true
+		}
+	}
+
+	today := todayISO()
+	added := 0
+	keep := func(b Book) {
+		if b.ASIN == "" || have[b.ASIN] {
+			return
+		}
+		if f, ok := sequenceFloat(b.Sequence); ok && ownedSeq[f] {
+			return
+		}
+		have[b.ASIN] = true
+		if b.ReleaseDate != "" && b.ReleaseDate > today {
+			next.Upcoming = append(next.Upcoming, b)
+		} else {
+			next.Missing = append(next.Missing, b)
+		}
+		added++
+	}
+	for _, b := range prev.Missing {
+		keep(b)
+	}
+	for _, b := range prev.Upcoming {
+		keep(b)
+	}
+	if added > 0 {
+		bySeq := func(list []Book) {
+			sort.SliceStable(list, func(i, j int) bool {
+				a, _ := sequenceFloat(list[i].Sequence)
+				b, _ := sequenceFloat(list[j].Sequence)
+				return a < b
+			})
+		}
+		bySeq(next.Missing)
+		bySeq(next.Upcoming)
+		next.AudibleCount = len(next.Missing) + len(next.Upcoming) + next.OwnedCount
+	}
+	return next
 }
 
 // ---------- covers ----------

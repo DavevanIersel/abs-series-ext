@@ -110,10 +110,18 @@ func (a *Audible) Lookup(seriesName, author string) ([]audibleProduct, error) {
 
 	seen := map[string]bool{}
 	var all []audibleProduct
+	covered := false
 
+	// title+author and title are always both asked: a single query can come back
+	// with a partial product list (relevance hides the newest volume), and a gap
+	// must never be dropped because of that. The keywords query only runs when
+	// neither of the first two found the series at all.
 	for _, at := range attempts {
 		if at.label == "title+author" && author == "" {
 			continue
+		}
+		if at.label == "keywords" && covered {
+			break
 		}
 		products, err := a.search(at.params)
 		if err != nil {
@@ -127,10 +135,8 @@ func (a *Audible) Lookup(seriesName, author string) ([]audibleProduct, error) {
 			seen[p.ASIN] = true
 			all = append(all, p)
 		}
-		// A title query that produced the series is complete enough; the
-		// fallbacks only exist to fill gaps when relevance hid volumes.
-		if at.label != "keywords" && seriesCovered(products, seriesName) {
-			break
+		if seriesCovered(products, seriesName) {
+			covered = true
 		}
 	}
 	return all, nil
